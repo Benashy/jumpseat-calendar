@@ -14,6 +14,12 @@
 
 ## 1. iPad Offline and Restricted Wi-Fi
 
+### 27 October: offline session interruption regression
+
+Ben reported repeated returns to the home/sign-in screen after approximately 5-30 seconds while using GPS offline. Force-quitting temporarily restored access, but the interruption repeated. Earlier short offline checks did not establish reliable access across expired or delayed cloud-session notifications. The v2.96 fix keeps an already-prepared device's local access separate from its renewable cloud session, pauses automatic refresh offline/in the background, and rejects late cloud results after disconnect/sign-out. A missing cloud session must pause sync, not close saved guidance. Settings offers a deliberate cloud sign-in without withdrawing the saved tools. Explicit sign-out still forgets private offline access; new devices still need an online sign-in.
+
+Physical iPad retest: update to v2.96 on normal internet, run offline readiness, then close without signing out. Enable Flight Mode with Wi-Fi off, reopen GPS, change a sample tick and leave it open for at least three minutes. Background and return, then close/reopen: the tool must remain available and the tick must persist. Repeat with LVTO or cold-weather guidance. Restore internet and confirm local progress remains. Do not delete the app or clear website data. This remains a real-device acceptance check until Ben reports the result; browser tests alone do not establish iPadOS behaviour.
+
 1. On normal internet, open OpsDeck from its Home Screen icon, sign in and confirm v2.92. Open GPS, LVTO and any other private guidance needed. In Settings, run Check offline readiness and confirm the required resources, including both PDF backups, show Prepared.
 2. Use non-operational sample progress: tick one GPS and one LVTO action, and enter a recognisable FDP example. Do not reset an active operational checklist just for this test.
 3. Close the app without signing out. Enable Flight Mode with Wi-Fi off, reopen from the icon and confirm the checklists, saved ticks and FDP inputs remain available without a new sign-in. Download both PDFs while offline and open them from Files.

@@ -20,6 +20,7 @@
 - Modal containment, keyboard tabs, contrast, responsive widths and CSP compatibility.
 - Source/PDF byte-integrity rejection and preservation of valid private caches.
 - Offline PDF download byte comparison, account/revision isolation and explicit sign-out removal.
+- Real SDK authentication without preview mode: delayed null/expired-session callbacks, offline password-button fallback, misleading online indicators, cloud reconnection and explicit sign-out. An expired saved token must leave a prepared GPS checklist open for at least 95 real seconds, then survive reopening, without offline cloud requests. Run this separately in Chromium and WebKit.
 
 ## Current limits
 

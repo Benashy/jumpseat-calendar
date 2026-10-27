@@ -225,7 +225,7 @@ test("trusted devices can reopen validated private checklists without a cloud se
   assert.match(serviceWorker, /checklist-backup\.js/);
   assert.match(app, /function restoreTrustedOfflineDevice\(\)/);
   assert.match(app, /setPrivateChecklistContext\(profile\.userId\)/);
-  assert.match(app, /Offline on this device\. Cloud sync is paused; saved checklists and guidance remain available\./);
+  assert.match(app, /Saved on this device\. Cloud sync is paused; saved checklists and guidance remain available\./);
   assert.match(app, /offlineDeviceApi\?\.forget\(deviceStorage\)/);
 });
 

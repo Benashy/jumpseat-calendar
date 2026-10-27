@@ -2,7 +2,7 @@ const STORAGE_KEY = "jumpseat-calendar-requests-v1";
 const REQUESTS_ENVELOPE_KEY = "opsdeck-jumpseat-state-v2";
 const JUMPSEAT_DRAFT_KEY = "opsdeck-jumpseat-draft-v1";
 const JUMPSEAT_DRAFT_SCHEMA_VERSION = 1;
-const APP_VERSION = "2.95";
+const APP_VERSION = "2.96";
 const CALCULATOR_STORAGE_KEY = "opsdeck-calculator-state-v1";
 const CALCULATOR_SCHEMA_VERSION = 5;
 const CREW_LIMIT_CAPS = { flight: 3, cabin: 6 };
@@ -356,12 +356,16 @@ const authStorageKey = hasCloudConfig ? `sb-${new URL(cloudConfig.url).hostname.
 if (PAGE_QUERY.has("code") || new URLSearchParams(window.location.hash.slice(1)).has("access_token")) authStorage.allow();
 const supabaseClient = hasCloudConfig && window.supabase
   ? window.supabase.createClient(cloudConfig.url, cloudConfig.anonKey, {
-    auth: { storage: authStorage, storageKey: authStorageKey },
-    global: { fetch: window.OpsDeckNetwork.boundedFetch(window.fetch.bind(window)) },
+    auth: { storage: authStorage, storageKey: authStorageKey, autoRefreshToken: false },
+    global: { fetch: (input, options) => {
+      if (!navigator.onLine) return Promise.reject(new TypeError("Cloud access is offline"));
+      return window.OpsDeckNetwork.boundedFetch(window.fetch.bind(window))(input, options);
+    } },
   })
   : null;
 let authCleanup = Promise.resolve();
 let authSubscription = null;
+let authRefreshEnabled = null;
 const notocPolicyApi = window.OpsDeckNotocPolicy || null;
 const notocPolicyStore = window.OpsDeckNotocPolicyStore || null;
 const offlineDeviceApi = window.OpsDeckOfflineDevice || null;
@@ -402,8 +406,9 @@ function policyStatusMessage(policyRecord, source) {
 
 async function applyNotocPolicyRecord(record, userId, source) {
   if (!notocPolicyApi?.setHandlingCodeMapping || !notocPolicyApi?.setMobilityAidPolicy || !notocPolicyStore) return false;
+  const generation = sessionGeneration;
   const envelope = await notocPolicyStore.verifyRecord(record, userId);
-  if (!envelope || deviceStorage.owner !== userId) return false;
+  if (!envelope || generation !== sessionGeneration || authStorage.blocked || deviceStorage.owner !== userId) return false;
 
   notocPolicyApi.setHandlingCodeMapping(envelope.mapping, {
     policyVersion: envelope.policyVersion,
@@ -746,6 +751,7 @@ function setOfflineReadOnly(isReadOnly) {
   elements.sendTelegramTestButton.disabled = isReadOnly;
   elements.sendSampleReminderButton.disabled = isReadOnly;
   elements.restoreBackupButton.disabled = isReadOnly;
+  document.querySelector("#resumeCloudSignInButton").classList.toggle("hidden", !isReadOnly || authStorage.blocked || !offlineDeviceApi?.read(deviceStorage));
   updateLtotTelegramButton();
 
   if (isReadOnly) {
@@ -757,7 +763,36 @@ function setOfflineReadOnly(isReadOnly) {
   render();
 }
 
+function setAuthRefreshEnabled(enabled) {
+  const shouldRun = Boolean(enabled && navigator.onLine && !document.hidden && !authStorage.blocked && !manualSignOutInProgress);
+  if (authRefreshEnabled === shouldRun || !supabaseClient) return;
+  authRefreshEnabled = shouldRun;
+  Promise.resolve(shouldRun ? supabaseClient.auth.startAutoRefresh() : supabaseClient.auth.stopAutoRefresh())
+    .catch(() => { authRefreshEnabled = null; });
+}
+
+function useTrustedOfflineAccess(message = "Cloud unavailable: saved data only") {
+  if (authStorage.blocked || manualSignOutInProgress || !restoreTrustedOfflineDevice()) return false;
+  startOfflineMode(message, true);
+  return true;
+}
+
 function startOfflineMode(message = "Offline: viewing saved data", privateChecklistsAvailable = false) {
+  // Local device access is independent of a renewable cloud session.
+  if (currentUser || !isOfflineReadOnly) {
+    sessionGeneration += 1;
+    requestLoadGeneration += 1;
+    calculatorLoadGeneration += 1;
+  }
+  currentUser = null;
+  requestSaveInFlight = false;
+  calculatorSaveInFlight = false;
+  window.clearTimeout(saveTimer);
+  window.clearTimeout(calculatorSaveTimer);
+  window.clearTimeout(requestRetryTimer);
+  window.clearTimeout(calculatorRetryTimer);
+  window.clearInterval(syncElapsedTimer);
+  setAuthRefreshEnabled(false);
   if (!privateChecklistsAvailable) {
     deviceStorage.setOwner(null);
     setPrivateChecklistContext(null);
@@ -772,21 +807,24 @@ function startOfflineMode(message = "Offline: viewing saved data", privateCheckl
   cloudUpdatedAt = null;
   calculatorCloudLoaded = false;
   elements.authPanel.classList.add("hidden");
-  elements.accountPanel.classList.add("hidden");
-  elements.ftlAccountPanel.classList.add("hidden");
-  elements.checksAccountPanel.classList.add("hidden");
-  elements.raAccountPanel.classList.add("hidden");
-  elements.notocAccountPanel.classList.add("hidden");
-  elements.gpsAccountPanel.classList.add("hidden");
-  elements.lvtoAccountPanel.classList.add("hidden");
-  elements.coldAccountPanel.classList.add("hidden");
-  elements.settingsAccountPanel.classList.add("hidden");
+  elements.accountPanel.classList.toggle("hidden", !privateChecklistsAvailable);
+  elements.ftlAccountPanel.classList.toggle("hidden", !privateChecklistsAvailable);
+  elements.checksAccountPanel.classList.toggle("hidden", !privateChecklistsAvailable);
+  elements.raAccountPanel.classList.toggle("hidden", !privateChecklistsAvailable);
+  elements.notocAccountPanel.classList.toggle("hidden", !privateChecklistsAvailable);
+  elements.gpsAccountPanel.classList.toggle("hidden", !privateChecklistsAvailable);
+  elements.lvtoAccountPanel.classList.toggle("hidden", !privateChecklistsAvailable);
+  elements.coldAccountPanel.classList.toggle("hidden", !privateChecklistsAvailable);
+  elements.settingsAccountPanel.classList.toggle("hidden", !privateChecklistsAvailable);
   elements.offlineBanner.textContent = privateChecklistsAvailable
-    ? "Offline on this device. Cloud sync is paused; saved checklists and guidance remain available."
+    ? "Saved on this device. Cloud sync is paused; saved checklists and guidance remain available."
     : "Offline. No private saved data is available. Connect and sign in to prepare this device.";
   setAppVisible(true);
   setOfflineReadOnly(true);
   setSyncStatus(message, false, true);
+  if (privateChecklistsAvailable && deviceStorage.owner && notocPolicyLoadedUserId !== deviceStorage.owner) {
+    void loadCachedNotocPolicy({ id: deviceStorage.owner });
+  }
 }
 
 function setAppVisible(isVisible) {
@@ -796,7 +834,7 @@ function setAppVisible(isVisible) {
 
 function checklistRecordLoader(table, userId) {
   return async () => {
-    if (!supabaseClient) throw new Error("Checklist unavailable");
+    if (!supabaseClient || isOfflineReadOnly || currentUser?.id !== userId) throw new Error("Checklist unavailable");
     const { data, error } = await supabaseClient.from(table)
       .select("checklist,content_sha256,updated_at").eq("user_id", userId).maybeSingle();
     if (error || !data) throw new Error("Checklist unavailable");
@@ -806,7 +844,7 @@ function checklistRecordLoader(table, userId) {
 
 function checklistBackupLoader(checklistKey, userId) {
   return async (contentHash) => {
-    if (!supabaseClient || !navigator.onLine) throw new Error("PDF backup unavailable");
+    if (!supabaseClient || !navigator.onLine || isOfflineReadOnly || currentUser?.id !== userId) throw new Error("PDF backup unavailable");
     const { data, error } = await supabaseClient.from(CHECKLIST_BACKUP_TABLE)
       .select("checklist_key,content_sha256,filename,pdf_sha256,pdf_base64")
       .eq("user_id", userId).eq("checklist_key", checklistKey)
@@ -861,7 +899,6 @@ function restoreTrustedOfflineDevice() {
   if (!profile) return false;
   deviceStorage.setOwner(profile.userId, true);
   setPrivateChecklistContext(profile.userId);
-  loadCachedNotocPolicy({ id: profile.userId });
   return true;
 }
 
@@ -893,6 +930,7 @@ function setSignedInState(user) {
     clearForm();
   }
   currentUser = user;
+  if (user) setOfflineReadOnly(false);
   setPrivateChecklistContext(user?.id || null);
   if (!user || (previousUserId && previousUserId !== user.id)) resetNotocPolicy();
   elements.authForm.classList.toggle("hidden", Boolean(user));
@@ -911,8 +949,8 @@ function setSignedInState(user) {
   if (user) {
     rememberTrustedOfflineDevice(user.id);
     setAuthStatus(`Signed in as ${user.email}`);
-    setOfflineReadOnly(false);
   } else {
+    document.querySelector("#resumeCloudSignInButton").classList.add("hidden");
     cloudLoaded = false;
     cloudUpdatedAt = null;
     calculatorCloudLoaded = false;
@@ -4092,13 +4130,24 @@ function deleteRequest(id) {
 async function handleSession(session) {
   if (authStorage.blocked || manualSignOutInProgress) return;
   const user = session?.user || null;
+  if (!user || !navigator.onLine) {
+    setAuthRefreshEnabled(false);
+    if (useTrustedOfflineAccess()) return;
+    if (!navigator.onLine) { startOfflineMode("Offline: no saved private data", false); return; }
+    setSignedInState(null);
+    return;
+  }
   const isSameLoadedUser = user?.id && user.id === currentUser?.id && cloudLoaded && calculatorCloudLoaded;
 
   setSignedInState(user);
+  setAuthRefreshEnabled(true);
+  const generation = sessionGeneration;
   if (user && !isSameLoadedUser) {
     await loadCloudRequests();
+    if (generation !== sessionGeneration || currentUser?.id !== user.id) return;
     await loadCloudCalculatorState();
   }
+  if (generation !== sessionGeneration || currentUser?.id !== user.id) return;
   if (user && (notocPolicyLoadedUserId !== user.id || notocPolicySource !== "cloud")) {
     await loadNotocPolicy();
   }
@@ -4106,6 +4155,10 @@ async function handleSession(session) {
 }
 
 async function signIn() {
+  if (!navigator.onLine) {
+    if (!useTrustedOfflineAccess()) setAuthStatus("Offline. Connect to sign in and prepare this device. Password sign-in needs an internet connection.", true);
+    return;
+  }
   const email = elements.authEmail.value.trim();
   const password = elements.authPassword.value;
 
@@ -4125,7 +4178,6 @@ async function signIn() {
   }
 
   elements.authPassword.value = "";
-  supabaseClient.auth.startAutoRefresh();
   await handleSession(data.session);
 }
 
@@ -4186,7 +4238,7 @@ async function signOut(message = "Sign in to load and save your OpsDeck data.") 
   calculatorSaveInFlight = false;
   window.clearTimeout(saveTimer);
   window.clearTimeout(calculatorSaveTimer);
-  supabaseClient?.auth.stopAutoRefresh();
+  setAuthRefreshEnabled(false);
   const owner = deviceStorage.owner;
   offlineDeviceApi?.forget(deviceStorage);
   window.OpsDeckGpsUi?.forget();
@@ -4445,23 +4497,22 @@ async function sendLtotTelegramSummary() {
 
 async function returnOnline() {
   if (authStorage.blocked) { setSignedInState(null); return; }
-  setOfflineReadOnly(false);
-  elements.authPanel.classList.remove("hidden");
+  if (!navigator.onLine) { useTrustedOfflineAccess(); return; }
 
   if (!supabaseClient) {
     setAuthStatus("Cloud saving could not start. Refresh once you are online.", true);
     return;
   }
 
+  const generation = sessionGeneration;
   const { data, error } = await supabaseClient.auth.getSession().catch((sessionError) => ({
     data: null,
     error: sessionError,
   }));
+  if (generation !== sessionGeneration || authStorage.blocked || manualSignOutInProgress) return;
 
   if (error) {
-    const privateAccess = restoreTrustedOfflineDevice();
-    if (privateAccess) startOfflineMode("Cloud unavailable: viewing saved data", true);
-    else setAuthStatus("Could not check sign-in status.", true);
+    if (!useTrustedOfflineAccess()) setAuthStatus("Could not check sign-in status.", true);
     return;
   }
 
@@ -4479,15 +4530,10 @@ async function initCloud() {
       // Defer SDK calls until its auth callback has released the session lock.
       window.setTimeout(() => {
         if (authStorage.blocked || manualSignOutInProgress) return;
-        if (event === "SIGNED_OUT" && !navigator.onLine) {
-          const privateAccess = restoreTrustedOfflineDevice();
-          startOfflineMode("Offline: viewing saved data", privateAccess);
-          return;
-        }
         const ended = event === "SIGNED_OUT" && Boolean(currentUser);
         handleSession(session).then(() => {
-          if (ended) setAuthStatus("Session expired. Sign in again.", true);
-        });
+          if (ended && !isOfflineReadOnly) setAuthStatus("Session expired. Sign in again.", true);
+        }).catch(() => { useTrustedOfflineAccess(); });
       }, 0);
     }).data.subscription;
   }
@@ -4512,13 +4558,13 @@ async function initCloud() {
     return;
   }
 
+  if (authStorage.blocked) { setSignedInState(null); return; }
+
   if (!navigator.onLine) {
     const privateAccess = restoreTrustedOfflineDevice();
     startOfflineMode("Offline: viewing saved data", privateAccess);
     return;
   }
-
-  if (authStorage.blocked) { setSignedInState(null); return; }
 
   if (!hasCloudConfig) {
     cloudReady = false;
@@ -4527,8 +4573,10 @@ async function initCloud() {
     return;
   }
 
-  elements.authPanel.classList.remove("hidden");
-  setAppVisible(false);
+  if (!useTrustedOfflineAccess("Checking cloud connection: saved tools available")) {
+    elements.authPanel.classList.remove("hidden");
+    setAppVisible(false);
+  }
 
   if (!supabaseClient) {
     setAuthStatus("Cloud saving could not start. Check the Supabase script connection.", true);
@@ -4542,9 +4590,7 @@ async function initCloud() {
   }));
 
   if (error) {
-    const privateAccess = restoreTrustedOfflineDevice();
-    if (privateAccess) startOfflineMode("Cloud unavailable: viewing saved data", true);
-    else setAuthStatus("Could not check sign-in status.", true);
+    if (!useTrustedOfflineAccess()) setAuthStatus("Could not check sign-in status.", true);
     return;
   }
 
@@ -4730,6 +4776,17 @@ elements.restoreBackupInput.addEventListener("change", restoreJsonBackup);
 document.querySelector("#checkOfflineButton").addEventListener("click", () => void checkOfflineReadiness());
 document.querySelector("#downloadDiagnosticsButton").addEventListener("click", downloadDiagnostics);
 document.querySelector("#checkAppUpdateButton").addEventListener("click", () => void checkForAppUpdate());
+document.querySelector("#resumeCloudSignInButton").addEventListener("click", () => {
+  if (!navigator.onLine) {
+    document.querySelector("#deviceReadinessStatus").textContent = "Offline. Your saved tools do not need another sign-in. Connect before signing in for cloud sync.";
+    return;
+  }
+  elements.authPanel.classList.remove("hidden");
+  elements.authForm.classList.remove("hidden");
+  setAuthStatus("Sign in to reconnect cloud sync. Saved tools remain available below.");
+  elements.authEmail.focus();
+  elements.authPanel.scrollIntoView({ behavior: "smooth", block: "start" });
+});
 document.querySelector("#applyAppUpdateButton").addEventListener("click", applyAppUpdate);
 document.querySelector("#appUpdateReloadButton").addEventListener("click", applyAppUpdate);
 window.addEventListener("error", () => {
@@ -4743,7 +4800,10 @@ window.addEventListener("offline", () => {
   startOfflineMode("Offline: viewing saved data", privateAccess);
 });
 window.addEventListener("online", returnOnline);
-document.addEventListener("visibilitychange", () => { if (!document.hidden) expireCalculatorInputs(); });
+document.addEventListener("visibilitychange", () => {
+  setAuthRefreshEnabled(Boolean(currentUser) && !isOfflineReadOnly);
+  if (!document.hidden) expireCalculatorInputs();
+});
 window.addEventListener("pageshow", () => expireCalculatorInputs());
 document.addEventListener("pointerdown", releaseFtlPickerFocus, true);
 window.addEventListener("keydown", (event) => {
