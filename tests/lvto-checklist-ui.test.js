@@ -127,6 +127,23 @@ function harness(storage = new Map(), backupApi = null) {
   };
 }
 
+test("offline preparation recovers a transient source-storage failure without resetting entries", async () => {
+  const data = await record(); const page = harness();
+  const write = page.window.localStorage.setItem; let blocked = true;
+  page.window.localStorage.setItem = (key, value) => {
+    if (blocked && key === core.storageKey("policy", "owner")) throw new Error("Temporary quota failure");
+    return write(key, value);
+  };
+  await page.load("owner", async () => data);
+  page.check("action"); page.field("entered", "200");
+  const before = page.progress();
+  assert.equal(page.storage.has(core.storageKey("policy", "owner")), false);
+  blocked = false;
+  await page.ui.prepareOffline();
+  assert.equal(JSON.parse(page.storage.get(core.storageKey("policy", "owner"))).content_sha256, data.content_sha256);
+  assert.deepEqual(page.progress(), before);
+});
+
 test("LVTO expiry clears ticks, inputs, decisions and section choices on offline reopening", async () => {
   const page = harness();
   await page.load("owner", async () => await record());

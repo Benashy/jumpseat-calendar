@@ -108,6 +108,7 @@ function cloudHarness() {
     loadCalculatorEnvelope() { return c.local; }, setSyncStatus() {},
     applyCalculatorState(value) { c.displayed = value; }, saveCalculatorEnvelope() {}, setCloudSuccessStatus() {},
     handleCalculatorCloudConflict() { c.conflict = true; }, async saveCloudCalculatorState() {},
+    closeCalculatorConflict() { c.conflict = false; },
   };
   vm.runInNewContext(fn("loadCloudCalculatorState"), c);
   return { c, finish };
@@ -142,6 +143,35 @@ test("a genuinely divergent cloud copy raises a conflict and retains local input
   await loading;
   assert.equal(c.conflict, true);
   assert.equal(c.displayed.marker, "old local");
+});
+
+test("a confirmed calculator Refresh invalidates a postponed comparison and unblocks later saving", async () => {
+  const { c, finish } = cloudHarness(); c.conflict = true;
+  const operation = c.loadCloudCalculatorState({ forceCloud: true });
+  finish({ data: { state: { marker: "chosen cloud" }, updated_at: "latest" }, error: null });
+  await operation;
+  assert.equal(c.conflict, false); assert.equal(c.calculatorCloudLoaded, true);
+  assert.equal(c.displayed.marker, "chosen cloud");
+});
+
+test("an earlier delayed Refresh cannot undo a completed Keep this device choice", async () => {
+  const { c, finish } = cloudHarness();
+  c.local.dirty = true;
+  c.displayed = { marker: "chosen device" };
+  const operation = c.loadCloudCalculatorState({ forceCloud: true });
+  c.isOfflineReadOnly = false;
+  c.pendingCalculatorConflict = { owner: "a", generation: 1, updatedAt: "compared-revision", state: {} };
+  c.document = { querySelector() { return { disabled: false, textContent: "" }; } };
+  c.closeCalculatorConflict = () => { c.pendingCalculatorConflict = null; };
+  c.saveCloudCalculatorState = async () => { c.calculatorLocalDirty = false; };
+  vm.runInContext(fn("calculatorConflictCurrent"), vm.createContext(c));
+  vm.runInContext(fn("resolveCalculatorConflict"), c);
+  await c.resolveCalculatorConflict(false);
+  finish({ data: { state: { marker: "stale Refresh" }, updated_at: "older-revision" }, error: null });
+  await operation;
+  assert.equal(c.displayed.marker, "chosen device");
+  assert.equal(c.calculatorLocalBaseUpdatedAt, "compared-revision");
+  assert.equal(c.calculatorLocalDirty, false);
 });
 
 test("expired cloud calculator data is replaced and saved using the cloud revision", async () => {

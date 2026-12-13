@@ -15,6 +15,7 @@
     let loader = null;
     let generation = 0;
     let pending = null;
+    let loaderRevision = 0;
     let objectUrl = null;
 
     const matches = (record) => record?.pdf_sha256 === descriptor.sha256 && record.filename === descriptor.filename;
@@ -37,14 +38,16 @@
       if (!owner) { status.textContent = "Sign in online to prepare this PDF."; return false; }
       const userId = owner;
       const token = generation;
+      const revision = loaderRevision;
+      const recordLoader = loader;
       const current = () => token === generation && userId === owner;
       status.textContent = "Preparing PDF...";
       const task = (async () => {
         let record = await backup.readSaved(storage, userId, descriptor.key, descriptor.sha256);
         if (!current()) return false;
         if (!matches(record)) {
-          record = await backup.prepare(storage, userId, descriptor.key, descriptor.sha256, loader ? async (hash) => {
-            const fetched = await loader(hash);
+          record = await backup.prepare(storage, userId, descriptor.key, descriptor.sha256, recordLoader ? async (hash) => {
+            const fetched = await recordLoader(hash);
             if (!matches(fetched)) throw new Error("Unapproved PDF revision");
             return fetched;
           } : null, current);
@@ -64,14 +67,20 @@
           link.removeAttribute("tabindex");
         }
         download.download = verified.filename;
-        status.textContent = saved ? "Saved on this device." : "Available now. Offline copy could not be saved.";
+        status.textContent = saved ? "Prepared for offline use." : "Available now. Offline copy could not be saved.";
         return true;
       })().catch(() => {
         if (current()) { clearLinks(); status.textContent = "PDF unavailable. Reconnect and try again."; }
         return false;
       });
       pending = task;
-      try { return await task; } finally { if (pending === task) pending = null; }
+      try {
+        const result = await task;
+        if (pending === task) pending = null;
+        // A replacement connection gets one fresh attempt, not the failed loader's result.
+        if (!result && current() && revision !== loaderRevision) return load();
+        return result;
+      } finally { if (pending === task) pending = null; }
     }
     function setContext(userId, recordLoader = null) {
       const next = userId || null;
@@ -81,7 +90,9 @@
         clearLinks();
         owner = next;
       }
+      if (loader !== recordLoader) loaderRevision += 1;
       loader = recordLoader;
+      if (pending) return pending.then(() => load());
       return load();
     }
     function forget() {

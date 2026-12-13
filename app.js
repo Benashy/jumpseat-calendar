@@ -2,7 +2,7 @@ const STORAGE_KEY = "jumpseat-calendar-requests-v1";
 const REQUESTS_ENVELOPE_KEY = "opsdeck-jumpseat-state-v2";
 const JUMPSEAT_DRAFT_KEY = "opsdeck-jumpseat-draft-v1";
 const JUMPSEAT_DRAFT_SCHEMA_VERSION = 1;
-const APP_VERSION = "2.97";
+const APP_VERSION = "2.98";
 const CALCULATOR_STORAGE_KEY = "opsdeck-calculator-state-v1";
 const CALCULATOR_SCHEMA_VERSION = 5;
 const CREW_LIMIT_CAPS = { flight: 3, cabin: 6 };
@@ -11,7 +11,7 @@ const MAGIC_LINK_SENT_KEY = "jumpseat-calendar-magic-link-sent-at";
 const APPEARANCE_STORAGE_KEY = "opsdeck-appearance-v1";
 const NOTOC_POLICY_TABLE = "opsdeck_notoc_policy";
 const CHECKLIST_BACKUP_TABLE = "opsdeck_checklist_backups";
-const MAX_REQUESTS_PER_FLIGHT = 10;
+const MAX_REQUESTS_PER_FLIGHT = window.OpsDeckData.REQUEST_LIMITS.staff;
 const MAGIC_LINK_COOLDOWN_SECONDS = 75;
 const MAGIC_LINK_RATE_LIMIT_SECONDS = 60 * 60;
 const CLOUD_FRESH_HOURS = 1;
@@ -330,6 +330,12 @@ let calculatorCloudLoaded = false;
 let calculatorCloudUpdatedAt = null;
 let calculatorLocalDirty = false;
 let calculatorLocalBaseUpdatedAt = null;
+let calculatorLocalModifiedAt = null;
+let pendingCalculatorConflict = null;
+let calculatorConflictGeneration = 0;
+let offlinePreparationPending = false;
+let readinessGeneration = 0;
+let referenceStatusOwner = null;
 let elapsedInfoTrigger = null;
 let manualSignOutInProgress = false;
 let sessionGeneration = 0;
@@ -778,6 +784,7 @@ function useTrustedOfflineAccess(message = "Cloud unavailable: saved data only")
 }
 
 function startOfflineMode(message = "Offline: viewing saved data", privateChecklistsAvailable = false) {
+  closeCalculatorConflict(true);
   // Local device access is independent of a renewable cloud session.
   if (currentUser || !isOfflineReadOnly) {
     sessionGeneration += 1;
@@ -856,6 +863,16 @@ function checklistBackupLoader(checklistKey, userId) {
 
 function setPrivateChecklistContext(userId) {
   const owner = userId || null;
+  if (owner !== referenceStatusOwner) {
+    referenceStatusOwner = owner;
+    readinessGeneration += 1;
+    latestReadiness = null;
+    document.querySelector("#offlineReadinessList").replaceChildren();
+    document.querySelector("#offlineReadinessList").classList.add("hidden");
+    document.querySelector("#sourceRevisionList").replaceChildren();
+    document.querySelector("#deviceReadinessStatus").textContent = "";
+    document.querySelectorAll(".tool-offline-status").forEach(node => node.remove());
+  }
   window.OpsDeckGpsUi?.setContext(
     owner,
     owner ? checklistRecordLoader("opsdeck_gps_checklist", owner) : null,
@@ -906,6 +923,7 @@ function restoreTrustedOfflineDevice() {
 function setSignedInState(user) {
   const previousUserId = currentUser?.id || null;
   if (previousUserId !== (user?.id || null)) {
+    closeCalculatorConflict(true);
     sessionGeneration += 1;
     requestSaveInFlight = false;
     calculatorSaveInFlight = false;
@@ -928,6 +946,7 @@ function setSignedInState(user) {
     document.querySelector("#ftlExpiryNotice").classList.toggle("hidden", !calculator.expired);
     calculatorLocalDirty = calculator.dirty;
     calculatorLocalBaseUpdatedAt = calculator.baseUpdatedAt;
+    calculatorLocalModifiedAt = calculator.modifiedAt || null;
     clearForm();
   }
   currentUser = user;
@@ -1044,6 +1063,7 @@ function setActiveTool(toolName) {
   if (isGps) { window.OpsDeckGpsUi?.resume(); void window.OpsDeckGpsUi?.load(); }
   if (isLvto) { window.OpsDeckLvtoUi?.resume(); void window.OpsDeckLvtoUi?.load(); }
   if (isCold) { window.OpsDeckColdUi?.resume(); void window.OpsDeckColdUi?.load(); }
+  if (isChecks) void window.OpsDeckGoAroundPdf?.load().then(() => checkOfflineReadiness());
   if (isFtl) updateCalculatorAgeWarning();
 }
 
@@ -1075,6 +1095,7 @@ function openSettings() {
   elements.ftlToolTab.setAttribute("aria-selected", "false");
   elements.checksToolTab.setAttribute("aria-selected", "false");
   refreshTelegramStatus();
+  void updateSourceVersions();
 }
 
 function todayIso() {
@@ -1277,6 +1298,7 @@ function loadCalculatorEnvelope() {
         ...prepared,
         dirty: Boolean(saved.dirty) || prepared.expired,
         baseUpdatedAt: saved.baseUpdatedAt || null,
+        modifiedAt: saved.modifiedAt || saved.baseUpdatedAt || null,
       };
     }
     const prepared = prepareCalculatorState(saved);
@@ -1990,6 +2012,7 @@ function saveCalculatorEnvelope() {
     state: serializeCalculatorState(),
     dirty: calculatorLocalDirty,
     baseUpdatedAt: calculatorLocalBaseUpdatedAt,
+    modifiedAt: calculatorLocalModifiedAt,
   }));
 }
 
@@ -2001,6 +2024,7 @@ function queueCalculatorSave() {
   if (hasCalculatorEntry()) document.querySelector("#ftlExpiryNotice").classList.add("hidden");
   updateCalculatorAgeWarning();
   calculatorChangeRevision += 1;
+  calculatorLocalModifiedAt = new Date().toISOString();
   calculatorLocalDirty = true;
   if (calculatorCloudLoaded) calculatorLocalBaseUpdatedAt = calculatorCloudUpdatedAt;
   saveCalculatorEnvelope();
@@ -2620,6 +2644,7 @@ function setupFtlCalculator() {
   calculatorDataAge = saved.state.dataAge;
   calculatorLocalDirty = saved.dirty;
   calculatorLocalBaseUpdatedAt = saved.baseUpdatedAt;
+  calculatorLocalModifiedAt = saved.modifiedAt || null;
   calculatorCloudUpdatedAt = saved.baseUpdatedAt;
   Object.values(ftlDurationControls).forEach(setupDurationControl);
   crewLimitRecords = saved.state.crewLimits;
@@ -2935,6 +2960,61 @@ async function savedPdfReady(core, kind, owner) {
   } catch (_) { return false; }
 }
 
+function referenceTimestamp(value) {
+  if (!value || !Number.isFinite(Date.parse(value))) return "Time not recorded";
+  return new Intl.DateTimeFormat("en-GB", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit", timeZone: "UTC" }).format(new Date(value)) + "Z";
+}
+
+async function updateSourceVersions() {
+  const owner = authStorage.blocked ? null : deviceStorage.owner;
+  const token = sessionGeneration;
+  const entries = [];
+  const notoc = owner ? await notocPolicyStore.load(deviceStorage, owner) : null;
+  entries.push(["NOTOC guidance", notoc ? [notoc.policyVersion] : ["No verified saved copy."]]);
+  for (const [label, core] of [["GPS interference", window.OpsDeckGpsChecklist], ["Low-visibility take-off", window.OpsDeckLvtoChecklist], ["Cold-weather operations", window.OpsDeckColdChecklist]]) {
+    const valid = await savedChecklistReady(core, "", owner);
+    const policy = valid ? core.readSaved(deviceStorage, "policy", owner)?.checklist : null;
+    entries.push([label, policy ? [policy.revision, ...new Set((policy.sources || []).map(source =>
+      [source.document, source.revision, source.section, source.pages ? `p${source.pages}` : ""].filter(Boolean).join(" · ")))].filter(Boolean) : ["No verified saved copy."]]);
+  }
+  entries.push(["Go-around reference PDF", await window.OpsDeckGoAroundPdf?.ready(owner) ? ["Version 8 · 13 December 2026 · Ben's approved personal reference. Not BA/Airbus approval."] : ["No verified saved copy."]]);
+  if (owner !== deviceStorage.owner || token !== sessionGeneration) return;
+  const list = document.querySelector("#sourceRevisionList");
+  list.replaceChildren();
+  for (const [label, lines] of entries) {
+    const row = document.createElement("div"); row.className = "source-revision";
+    const title = document.createElement("strong"); title.textContent = label; row.append(title);
+    for (const line of lines) { const p = document.createElement("p"); p.textContent = line; row.append(p); }
+    list.append(row);
+  }
+}
+
+async function prepareOfflineTools() {
+  if (offlinePreparationPending) return;
+  offlinePreparationPending = true;
+  const owner = deviceStorage.owner;
+  const token = sessionGeneration;
+  const current = () => token === sessionGeneration && owner === deviceStorage.owner && !authStorage.blocked;
+  const button = document.querySelector("#checkOfflineButton");
+  button.disabled = true;
+  try {
+    if (currentUser?.id === owner && navigator.onLine && !isOfflineReadOnly) {
+      document.querySelector("#deviceReadinessStatus").textContent = "Preparing saved tools and PDFs...";
+      for (const ui of [window.OpsDeckGpsUi, window.OpsDeckLvtoUi, window.OpsDeckColdUi]) {
+        if (!current()) return;
+        await ui?.prepareOffline().catch(() => {});
+      }
+      if (!current()) return;
+      await window.OpsDeckGoAroundPdf?.load().catch(() => {});
+      if (!current()) return;
+      await loadNotocPolicy().catch(() => {});
+      if (!current()) return;
+      await requestPersistentDeviceStorage();
+    }
+    if (current()) await checkOfflineReadiness();
+  } finally { offlinePreparationPending = false; button.disabled = false; }
+}
+
 async function checkOfflineReadiness() {
   const button = document.querySelector("#checkOfflineButton");
   const list = document.querySelector("#offlineReadinessList");
@@ -2942,6 +3022,7 @@ async function checkOfflineReadiness() {
   button.disabled = true;
   status.textContent = "Checking saved copies...";
   const generation = sessionGeneration;
+  const checkId = ++readinessGeneration;
   const owner = authStorage.blocked ? null : deviceStorage.owner;
   const localWrites = deviceStorage.probe();
   const shell = await checkOfflineShell();
@@ -2952,7 +3033,9 @@ async function checkOfflineReadiness() {
   const lvtoPdf = await savedPdfReady(window.OpsDeckLvtoChecklist, "lvto", owner);
   const coldPdf = await savedPdfReady(window.OpsDeckColdChecklist, "cold-weather", owner);
   const goAroundPdf = Boolean(owner) && await window.OpsDeckGoAroundPdf?.ready(owner);
-  const notoc = owner ? Boolean(await notocPolicyStore.load(deviceStorage, owner)) : false;
+  const notocRecord = owner ? await notocPolicyStore.load(deviceStorage, owner) : null;
+  const notoc = Boolean(notocRecord?.mapping && notocRecord?.mobilityPolicy);
+  if (checkId !== readinessGeneration) return;
   if (generation !== sessionGeneration || owner !== deviceStorage.owner) { button.disabled = false; return; }
   latestReadiness = { checkedAt: new Date().toISOString(), appVersion: APP_VERSION, shell, gps, lvto, cold, gpsPdf, lvtoPdf, coldPdf, goAroundPdf, notoc, localWrites };
   list.replaceChildren();
@@ -2961,16 +3044,26 @@ async function checkOfflineReadiness() {
     const name = document.createElement("span");
     const result = document.createElement("strong");
     name.textContent = label;
-    result.textContent = ready ? "Prepared" : "Not confirmed";
+    result.textContent = ready ? "Prepared" : "Not prepared";
     result.className = ready ? "ready" : "unavailable";
     row.append(name, result);
     list.append(row);
   }
   list.classList.remove("hidden");
-  status.textContent = shell && gps && lvto && cold && notoc && deviceStorage.saved && owner ?
-    (gpsPdf && lvtoPdf && coldPdf && goAroundPdf ? "Saved checklists and PDFs checked. Keep separate PDF copies before departure." :
-      "Saved checklists checked. Open Tools and the checklists online to prepare their PDFs, then check again.") :
-    "Connect, sign in and open the unconfirmed tools before departure. Reopen after an app update, then check again.";
+  const allReady = shell && gps && lvto && cold && notoc && gpsPdf && lvtoPdf && coldPdf && goAroundPdf && localWrites && deviceStorage.saved && owner;
+  status.textContent = allReady ? `Prepared · verified ${referenceTimestamp(latestReadiness.checkedAt)}. Keep separate PDF copies before departure.` :
+    "Some copies are not prepared. Connect and sign in for cloud sync, then select Prepare for offline use. Saved tools remain available.";
+  for (const [id, ready] of [["openGpsButton", gps && gpsPdf], ["openLvtoButton", lvto && lvtoPdf], ["openColdButton", cold && coldPdf], ["openNotocButton", notoc]]) {
+    const card = document.querySelector(`#${id} .checks-action-copy`);
+    let indicator = card.querySelector(".tool-offline-status");
+    if (!indicator) { indicator = document.createElement("small"); indicator.className = "tool-offline-status"; card.append(indicator); }
+    const prepared = Boolean(ready && shell && localWrites && deviceStorage.saved && owner);
+    indicator.textContent = prepared ? "Prepared for offline use" : "Not prepared for offline use";
+    indicator.classList.toggle("tool-prepared", prepared);
+    indicator.classList.toggle("tool-unprepared", !prepared);
+    indicator.title = prepared ? `Verified ${referenceTimestamp(latestReadiness.checkedAt)}` : "Prepare for offline use in Settings";
+  }
+  await updateSourceVersions();
   button.disabled = false;
 }
 
@@ -3090,8 +3183,10 @@ function buildPortableBackup() {
 }
 
 function exportJsonBackup() {
-  downloadJsonFile(`opsdeck-backup-${backupTimestamp()}.json`, buildPortableBackup());
-  setDataStatus("JSON backup downloaded.", false, true);
+  try {
+    downloadJsonFile(`opsdeck-backup-${backupTimestamp()}.json`, buildPortableBackup());
+    setDataStatus("Data backup downloaded.", false, true);
+  } catch (error) { setDataStatus(error.message || "Backup could not be created. Your data is unchanged.", true); }
 }
 
 function exportCsvBackup() {
@@ -3139,6 +3234,7 @@ async function restoreJsonBackup(event) {
 function closeRequestConflictDialog() {
   window.OpsDeckDialogs.close(elements.requestConflictDialog);
   pendingRequestConflict = null;
+  if (pendingCalculatorConflict) renderCalculatorConflict();
 }
 
 function showRequestConflict(localRequests, cloudRequests, latestCloudUpdatedAt) {
@@ -3280,16 +3376,125 @@ async function saveCloudRequests() {
   }
 }
 
-function handleCalculatorCloudConflict() {
+function closeCalculatorConflict(discard = false) {
+  window.OpsDeckDialogs.close(document.querySelector("#calculatorConflictDialog"));
+  if (discard) { pendingCalculatorConflict = null; calculatorConflictGeneration += 1; }
+  document.querySelector("#reviewCalculatorConflictButton").classList.toggle("hidden", !pendingCalculatorConflict);
+}
+
+function renderCalculatorConflict() {
+  if (!pendingCalculatorConflict) return;
+  const conflict = pendingCalculatorConflict;
+  const container = document.querySelector("#calculatorConflictCopies");
+  container.replaceChildren();
+  for (const [label, state, updatedAt] of [["This device", serializeCalculatorState(), calculatorLocalModifiedAt], ["Cloud", conflict.state, conflict.updatedAt]]) {
+    const column = document.createElement("section");
+    const heading = document.createElement("h4"); heading.textContent = label;
+    const time = document.createElement("p"); time.textContent = referenceTimestamp(updatedAt);
+    column.append(heading, time);
+    for (const crew of state.crewLimits || []) {
+      const row = document.createElement("p");
+      const role = crew.category === "cabin" ? "Cabin crew" : "Flight crew";
+      const duration = crew.maximumFdp || {};
+      const discretion = crew.discretion || {};
+      const maximum = duration.hours ? `${duration.hours}:${String(duration.minutes || "0").padStart(2, "0")}` : "not set";
+      row.textContent = `${role}${crew.name ? ` · ${crew.name}` : ""}: ${crew.dutyDate || "Date not set"} ${crew.dutyStart ? `${crew.dutyStart}Z` : "Report not set"}, FDP ${maximum}, discretion ${discretion.hours || "0"}:${String(discretion.minutes || "0").padStart(2, "0")}`;
+      column.append(row);
+    }
+    const timing = state.sectorTiming || {};
+    const row = document.createElement("p");
+    row.textContent = `Final sector ${timing.flightTime?.hours || "0"}:${String(timing.flightTime?.minutes || "0").padStart(2, "0")} · taxi out ${timing.taxiOutMinutes || "0"} min · holding ${timing.holdingMinutes || "0"} min · taxi in ${timing.taxiInMinutes || "0"} min · contingency ${timing.contingencyMinutes || "0"} min`;
+    column.append(row); container.append(column);
+  }
+  document.querySelector("#calculatorConflictStatus").textContent = "";
+  document.querySelector("#reviewCalculatorConflictButton").classList.remove("hidden");
+  // Resolve the existing Jumpseat dialog first if both domains diverged together.
+  if (!pendingRequestConflict) window.OpsDeckDialogs.open(document.querySelector("#calculatorConflictDialog"));
+}
+
+async function handleCalculatorCloudConflict(record = null) {
   calculatorCloudLoaded = false;
   window.clearTimeout(calculatorSaveTimer);
-  setSyncStatus("Calculator changed on another device. Tap Refresh before saving again.", true);
-  window.alert("The FDP and LTOT calculator changed on another device. This device has kept its local inputs, but it will not overwrite the newer cloud copy. Review anything you need, then tap Refresh to load the cloud version.");
+  window.clearTimeout(calculatorRetryTimer);
+  setSyncStatus("Calculator changed on another device · review copies", true);
+  if (!currentUser) return;
+  const owner = currentUser.id;
+  const generation = sessionGeneration;
+  const loadId = ++calculatorConflictGeneration;
+  try {
+    if (!record) {
+      const { data, error } = await supabaseClient.from("opsdeck_calculator_state")
+        .select("state, updated_at").eq("user_id", owner).maybeSingle();
+      if (error) throw error;
+      record = data;
+    }
+    if (owner !== currentUser?.id || generation !== sessionGeneration || loadId !== calculatorConflictGeneration) return;
+    if (!record?.state || !window.OpsDeckData.validCalculator(record.state)) throw new Error("Invalid cloud calculator");
+    pendingCalculatorConflict = { owner, generation, state: record.state, updatedAt: record.updated_at || null };
+    renderCalculatorConflict();
+  } catch (_) {
+    if (owner === currentUser?.id && generation === sessionGeneration && loadId === calculatorConflictGeneration) setSyncStatus("Calculator copies could not be compared. Local inputs retained. Reconnect and refresh.", true);
+  }
+}
+
+function calculatorConflictCurrent(conflict) {
+  return Boolean(conflict && conflict === pendingCalculatorConflict && currentUser?.id === conflict.owner && sessionGeneration === conflict.generation && navigator.onLine && !isOfflineReadOnly);
+}
+
+async function resolveCalculatorConflict(useCloud) {
+  const conflict = pendingCalculatorConflict;
+  if (!calculatorConflictCurrent(conflict)) {
+    document.querySelector("#calculatorConflictStatus").textContent = "Connect and sign in for cloud sync before choosing. Local inputs are unchanged.";
+    return;
+  }
+  calculatorLoadGeneration += 1;
+  const revision = calculatorChangeRevision;
+  const buttons = [document.querySelector("#keepCalculatorDeviceButton"), document.querySelector("#useCalculatorCloudButton")];
+  buttons.forEach(button => { button.disabled = true; });
+  try {
+    if (useCloud) {
+      const { data, error } = await supabaseClient.from("opsdeck_calculator_state").select("state, updated_at").eq("user_id", conflict.owner).maybeSingle();
+      if (!calculatorConflictCurrent(conflict)) return;
+      if (error || !data?.state || !window.OpsDeckData.validCalculator(data.state)) throw new Error("Cloud unavailable");
+      if (data.updated_at !== conflict.updatedAt || revision !== calculatorChangeRevision) {
+        pendingCalculatorConflict = { ...conflict, state: data.state, updatedAt: data.updated_at || null };
+        renderCalculatorConflict();
+        document.querySelector("#calculatorConflictStatus").textContent = "A copy changed again. Review the refreshed comparison and choose again.";
+        return;
+      }
+      const expired = applyCalculatorState(data.state, data.updated_at);
+      calculatorLocalDirty = Boolean(expired);
+      calculatorLocalModifiedAt = data.updated_at;
+      calculatorChangeRevision += 1;
+    } else {
+      calculatorLocalDirty = true;
+      calculatorChangeRevision += 1;
+    }
+    calculatorCloudUpdatedAt = conflict.updatedAt;
+    calculatorLocalBaseUpdatedAt = conflict.updatedAt;
+    calculatorCloudLoaded = true;
+    saveCalculatorEnvelope();
+    closeCalculatorConflict(true);
+    if (calculatorLocalDirty) await saveCloudCalculatorState();
+    else setCloudSuccessStatus();
+  } catch (_) {
+    if (calculatorConflictCurrent(conflict)) document.querySelector("#calculatorConflictStatus").textContent = "Cloud unavailable. Both copies are unchanged. Try again when connected.";
+  } finally { buttons.forEach(button => { button.disabled = false; }); }
+}
+
+function downloadCalculatorConflictCopies() {
+  const conflict = pendingCalculatorConflict;
+  if (!conflict || conflict.owner !== deviceStorage.owner || conflict.generation !== sessionGeneration) return;
+  downloadJsonFile(`opsdeck-calculator-copies-${backupTimestamp()}.json`, {
+    format: "opsdeck-calculator-comparison", exportedAt: new Date().toISOString(),
+    deviceCopy: { state: serializeCalculatorState(), updatedAt: calculatorLocalModifiedAt },
+    cloudCopy: { state: conflict.state, updatedAt: conflict.updatedAt },
+  });
 }
 
 async function saveCloudCalculatorState() {
   if (!supabaseClient || !currentUser || !calculatorCloudLoaded || !navigator.onLine) return;
-  if (calculatorSaveInFlight) return;
+  if (calculatorSaveInFlight || pendingCalculatorConflict) return;
 
   calculatorSaveInFlight = true;
   const saveRevision = calculatorChangeRevision;
@@ -3322,7 +3527,7 @@ async function saveCloudCalculatorState() {
         return;
       }
       if (error.code === "23505") {
-        handleCalculatorCloudConflict();
+        await handleCalculatorCloudConflict();
         return;
       }
       scheduleCalculatorRetry();
@@ -3330,7 +3535,7 @@ async function saveCloudCalculatorState() {
     }
 
     if (!data) {
-      handleCalculatorCloudConflict();
+      await handleCalculatorCloudConflict();
       return;
     }
 
@@ -3384,11 +3589,12 @@ async function loadCloudCalculatorState(options = {}) {
   if (data?.state && local.dirty && !forceCloud) {
     if (local.baseUpdatedAt !== data.updated_at) {
       calculatorCloudUpdatedAt = data.updated_at || null;
-      handleCalculatorCloudConflict();
+      await handleCalculatorCloudConflict(data);
       return;
     }
 
     applyCalculatorState(local.state);
+    closeCalculatorConflict(true);
     calculatorCloudLoaded = true;
     calculatorCloudUpdatedAt = data.updated_at || null;
     calculatorLocalBaseUpdatedAt = calculatorCloudUpdatedAt;
@@ -3399,11 +3605,13 @@ async function loadCloudCalculatorState(options = {}) {
   }
 
   if (data?.state) {
+    closeCalculatorConflict(true);
     const expired = applyCalculatorState(data.state, data.updated_at);
     calculatorCloudLoaded = true;
     calculatorCloudUpdatedAt = data.updated_at || null;
     calculatorLocalBaseUpdatedAt = calculatorCloudUpdatedAt;
     calculatorLocalDirty = expired;
+    calculatorLocalModifiedAt = data.updated_at || null;
     saveCalculatorEnvelope();
     if (expired) {
       calculatorChangeRevision += 1;
@@ -3415,6 +3623,7 @@ async function loadCloudCalculatorState(options = {}) {
   }
 
   applyCalculatorState(local.state);
+  closeCalculatorConflict(true);
   calculatorCloudLoaded = true;
   calculatorCloudUpdatedAt = null;
   calculatorLocalBaseUpdatedAt = null;
@@ -3586,6 +3795,7 @@ function applyJumpseatDraft(draft) {
   elements.routeTo.value = String(draft.routeTo || "");
   renderStaffFields(Array.isArray(draft.staff) && draft.staff.length ? draft.staff : [""]);
   elements.notes.value = String(draft.notes || "");
+  applyRequestEntryLimits(draft);
   elements.formTitle.textContent = isExistingEdit ? "Edit request" : "Add request";
   elements.saveButton.textContent = isExistingEdit ? "Update request" : "Save request";
   clearValidation();
@@ -3674,7 +3884,15 @@ function validateRequestForm() {
   const missing = requestValidationEntries().filter(({ field }) => !field.value.trim());
   missing.forEach(({ field, message }) => setFieldValidationError(field, message));
   updateValidationSummary();
-  if (missing.length === 0) return true;
+  if (missing.length === 0) {
+    const invalid = [...elements.requestForm.querySelectorAll("input, textarea")].find(field =>
+      (field.maxLength >= 0 && field.value.length > field.maxLength) || !field.checkValidity());
+    if (!invalid && window.OpsDeckData.validRequests([getFormData()])) return true;
+    elements.formError.textContent = invalid?.type === "number" ? `Enter available jumpseats from 0 to ${window.OpsDeckData.REQUEST_LIMITS.availableSeats}.` : "Check the date, time and field lengths before saving. Existing saved values have not been shortened.";
+    elements.formError.classList.remove("hidden");
+    (invalid || elements.requestDate).focus();
+    return false;
+  }
 
   missing[0].field.focus();
   return false;
@@ -3725,6 +3943,7 @@ function renderStaffFields(values = [""]) {
     input.setAttribute("aria-describedby", `staffError${index + 1}`);
     input.setAttribute("aria-invalid", "false");
     input.value = value.name;
+    input.maxLength = Math.max(window.OpsDeckData.REQUEST_ENTRY_LIMITS.staffName, value.name.length);
     input.required = true;
     input.addEventListener("input", () => {
       clearFieldValidation(input);
@@ -3820,7 +4039,7 @@ function getFormData() {
 function stepAvailableSeats(delta) {
   const currentValue = elements.availableSeats.value === "" ? null : Number(elements.availableSeats.value);
   const currentNumber = Number.isInteger(currentValue) ? currentValue : 0;
-  const nextValue = Math.min(99, Math.max(0, currentNumber + delta));
+  const nextValue = Math.min(window.OpsDeckData.REQUEST_LIMITS.availableSeats, Math.max(0, currentNumber + delta));
   elements.availableSeats.value = String(nextValue);
   elements.availableSeats.dispatchEvent(new Event("input", { bubbles: true }));
 }
@@ -3847,6 +4066,14 @@ function sameFlight(a, b) {
   );
 }
 
+function applyRequestEntryLimits(legacy = {}) {
+  const limits = window.OpsDeckData.REQUEST_ENTRY_LIMITS;
+  for (const key of ["flightNumber", "routeFrom", "routeTo", "notes"]) {
+    elements[key].maxLength = Math.max(limits[key], String(legacy[key] || "").length);
+  }
+  elements.availableSeats.max = String(limits.availableSeats);
+}
+
 function clearForm(keepDate = true) {
   const activeDate = elements.selectedDate.value || todayIso();
   elements.requestForm.reset();
@@ -3857,6 +4084,7 @@ function clearForm(keepDate = true) {
   elements.formTitle.textContent = "Add request";
   elements.saveButton.textContent = "Save request";
   renderStaffFields();
+  applyRequestEntryLimits();
   clearValidation();
 }
 
@@ -4101,6 +4329,7 @@ function startEdit(id) {
   elements.routeTo.value = request.routeTo;
   renderStaffFields(request.staff);
   elements.notes.value = request.notes || "";
+  applyRequestEntryLimits(request);
   elements.formTitle.textContent = "Edit request";
   elements.saveButton.textContent = "Update request";
   persistJumpseatDraft();
@@ -4614,6 +4843,15 @@ elements.requestForm.addEventListener("submit", (event) => {
 
   const formData = getFormData();
 
+  try {
+    window.OpsDeckData.buildBackup({ appVersion: APP_VERSION,
+      requests: [...requests.filter(request => request.id !== formData.id), formData], calculatorState: {} });
+  } catch (error) {
+    elements.formError.textContent = error.message;
+    elements.formError.classList.remove("hidden");
+    return;
+  }
+
   const existingIndex = requests.findIndex((request) => request.id === formData.id);
   const duplicate = requests.find((request) => request.id !== formData.id && sameFlight(request, formData));
   if (duplicate) {
@@ -4643,7 +4881,7 @@ elements.requestForm.addEventListener("keydown", (event) => {
 
 elements.jumpseatToolTab.addEventListener("click", () => setActiveTool("jumpseat"));
 elements.ftlToolTab.addEventListener("click", () => setActiveTool("ftl"));
-elements.checksToolTab.addEventListener("click", () => { setActiveTool("checks"); void window.OpsDeckGoAroundPdf?.load(); });
+elements.checksToolTab.addEventListener("click", () => setActiveTool("checks"));
 elements.openRaCheckButton.addEventListener("click", () => setActiveTool("ra"));
 elements.openNotocButton.addEventListener("click", () => setActiveTool("notoc"));
 elements.openGpsButton.addEventListener("click", () => setActiveTool("gps"));
@@ -4777,7 +5015,15 @@ elements.exportJsonButton.addEventListener("click", exportJsonBackup);
 elements.exportCsvButton.addEventListener("click", exportCsvBackup);
 elements.restoreBackupButton.addEventListener("click", () => elements.restoreBackupInput.click());
 elements.restoreBackupInput.addEventListener("change", restoreJsonBackup);
-document.querySelector("#checkOfflineButton").addEventListener("click", () => void checkOfflineReadiness());
+document.querySelector("#checkOfflineButton").addEventListener("click", () => void prepareOfflineTools());
+document.querySelector("#keepCalculatorDeviceButton").addEventListener("click", () => void resolveCalculatorConflict(false));
+document.querySelector("#useCalculatorCloudButton").addEventListener("click", () => void resolveCalculatorConflict(true));
+document.querySelector("#downloadCalculatorCopiesButton").addEventListener("click", downloadCalculatorConflictCopies);
+document.querySelector("#laterCalculatorConflictButton").addEventListener("click", () => closeCalculatorConflict());
+document.querySelector("#reviewCalculatorConflictButton").addEventListener("click", renderCalculatorConflict);
+document.querySelector("#sourceRevisions").addEventListener("toggle", () => {
+  if (document.querySelector("#sourceRevisions").open) void updateSourceVersions();
+});
 document.querySelector("#downloadDiagnosticsButton").addEventListener("click", downloadDiagnostics);
 document.querySelector("#checkAppUpdateButton").addEventListener("click", () => void checkForAppUpdate());
 document.querySelector("#resumeCloudSignInButton").addEventListener("click", () => {

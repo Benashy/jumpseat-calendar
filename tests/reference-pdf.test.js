@@ -75,3 +75,27 @@ test("failed storage permits this-session PDF access without claiming offline pr
   assert.equal(await c.ui.ready(), false);
   assert.match(c.nodes.get("#goAroundPdfStatus").textContent, /Offline copy could not be saved/);
 });
+
+test("same-owner loader replacement automatically retries after the old request fails", async () => {
+  const c = harness(); let reject; let calls = 0;
+  const old = c.ui.setContext("owner", () => new Promise((resolve, fail) => { reject = fail; }));
+  await new Promise(resolve => setImmediate(resolve));
+  const next = c.ui.setContext("owner", async () => { calls++; return record(); });
+  reject(new Error("Old connection failed"));
+  assert.equal(await old, true);
+  assert.equal(await next, true);
+  assert.equal(calls, 1);
+  assert.equal(await c.ui.ready(), true);
+});
+
+test("a failed replacement is not retried indefinitely and cannot cross a sign-out", async () => {
+  const c = harness(); let reject; let calls = 0;
+  const old = c.ui.setContext("owner", () => new Promise((resolve, fail) => { reject = fail; }));
+  await new Promise(resolve => setImmediate(resolve));
+  const next = c.ui.setContext("owner", async () => { calls++; throw new Error("Still unavailable"); });
+  reject(new Error("Old connection failed"));
+  assert.equal(await old, false); assert.equal(await next, false);
+  assert.equal(calls, 1);
+  await c.ui.forget();
+  assert.equal(await c.ui.ready(), false);
+});

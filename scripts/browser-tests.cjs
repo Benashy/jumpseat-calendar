@@ -69,6 +69,17 @@ const mime = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css
       });
     }, { descriptor: referenceDescriptor, record: referenceRecord, cacheOnly });
   }
+  async function populatedJumpseat(page, entry = false) {
+    await page.evaluate(() => {
+      setSignedInState({ id: "11111111-1111-4111-8111-111111111111", email: "synthetic@example.test" });
+      cloudLoaded = true; calculatorCloudLoaded = true;
+      requests = [{ id: "synthetic", date: todayIso(), flightNumber: "BA123", departureTime: "15:00", routeFrom: "LHR", routeTo: "AMS", availableSeats: 2,
+        staff: [{ name: "Synthetic captain with a long surname for testing", baid: true }, { name: "Synthetic first officer", baid: false }],
+        notes: "Synthetic sample, no real booking. ".repeat(5) }];
+      setSelectedDate(todayIso()); setActiveTool("jumpseat");
+    });
+    if (entry) await page.locator("#openAddRequestButton").click();
+  }
   try {
     for (const [name, viewport] of [["ipad-landscape", { width: 1194, height: 834 }], ["ipad-portrait", { width: 834, height: 1194 }], ["ipad-split", { width: 507, height: 834 }], ["iphone", { width: 390, height: 844 }]]) {
       const c = await context({ viewport }); const page = await c.newPage(); const errors = [];
@@ -77,8 +88,9 @@ const mime = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css
         window.auditCspErrors = [];
         document.addEventListener("securitypolicyviolation", (event) => window.auditCspErrors.push(event.violatedDirective));
       });
-      for (const view of ["checks", "ftl", "gps", "lvto", "cold", "ra", "settings"]) {
+      for (const view of ["home", "add", "checks", "ftl", "gps", "lvto", "cold", "ra", "settings"]) {
         await page.goto(`${base}/?preview&view=${view}`);
+        if (["home", "add"].includes(view)) await populatedJumpseat(page, view === "add");
         if (view === "checks") {
           await prepareReference(page);
           assert.deepEqual(await page.locator(".checks-action-grid > *").evaluateAll(nodes => nodes.map(node => node.id || node.getAttribute("aria-label"))),
@@ -118,8 +130,9 @@ const mime = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css
     }
     for (const colorScheme of ["light", "dark"]) {
       const c = await context({ viewport: { width: 834, height: 1194 }, colorScheme }); const page = await c.newPage();
-      for (const view of ["checks", "ftl", "gps", "lvto", "cold", "ra", "settings"]) {
+      for (const view of ["home", "add", "checks", "ftl", "gps", "lvto", "cold", "ra", "settings"]) {
         await page.goto(`${base}/?preview&view=${view}`);
+        if (["home", "add"].includes(view)) await populatedJumpseat(page, view === "add");
         if (view === "checks") await prepareReference(page);
         if (view === "gps") await page.locator("[data-gps-item]").first().waitFor();
         if (view === "lvto") await page.locator("[data-lvto-check]").first().waitFor();
@@ -417,7 +430,7 @@ const mime = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css
     await referencePage.goto(`${base}/?preview&view=checks`);
     await prepareReference(referencePage);
     assert.match(await referencePage.locator("#goAroundOpenLink").getAttribute("href"), /^blob:/);
-    assert.equal(await referencePage.locator("#goAroundPdfStatus").innerText(), "Saved on this device.");
+    assert.equal(await referencePage.locator("#goAroundPdfStatus").innerText(), "Prepared for offline use.");
     await referenceContext.addInitScript(() => Object.defineProperty(navigator, "onLine", { get: () => false, configurable: true }));
     await referencePage.reload(); await prepareReference(referencePage, true);
     assert.equal(await referencePage.evaluate(() => window.referenceLoadCalls), 0);
@@ -431,6 +444,122 @@ const mime = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css
     assert.equal(await referencePage.evaluate(() => window.OpsDeckGoAroundPdf.ready("local-preview")), false);
     await referenceContext.close();
     results.push("go-around PDF: agreed Tools order, owner cache reopens offline, exact bytes download and sign-out removal");
+
+    const auditContext = await context({ viewport: { width: 834, height: 1194 } });
+    const auditPage = await auditContext.newPage();
+    await auditPage.goto(`${base}/?preview`); await populatedJumpseat(auditPage, true);
+    assert.deepEqual(await auditPage.evaluate(() => ({ flight: elements.flightNumber.maxLength, airport: elements.routeFrom.maxLength,
+      person: getStaffInputs()[0].maxLength, notes: elements.notes.maxLength, seats: elements.availableSeats.max })),
+      { flight: 20, airport: 12, person: 200, notes: 10000, seats: "99" });
+    await auditPage.evaluate(() => {
+      elements.flightNumber.value = "A".repeat(21);
+      window.formAcceptedOversize = validateRequestForm();
+    });
+    assert.equal(await auditPage.evaluate(() => window.formAcceptedOversize), false);
+    results.push("Jumpseat entry uses shared field limits and rejects programmatically oversized values");
+
+    await auditPage.goto(`${base}/?preview&view=gps`);
+    await auditPage.locator('[data-gps-item="first"]').check();
+    const beforePreparation = await auditPage.evaluate(() => window.OpsDeckGpsChecklist.readSaved(deviceStorage, "progress", deviceStorage.owner));
+    await auditPage.evaluate(() => openSettings());
+    await auditPage.locator("#checkOfflineButton").click();
+    await auditPage.locator("#offlineReadinessList").waitFor();
+    assert.equal(await auditPage.locator("#offlineReadinessList li").count(), 10);
+    assert.match(await auditPage.locator("#deviceReadinessStatus").innerText(), /not prepared/);
+    assert.deepEqual(await auditPage.evaluate(() => window.OpsDeckGpsChecklist.readSaved(deviceStorage, "progress", deviceStorage.owner)), beforePreparation);
+    await auditPage.locator("#sourceRevisions summary").click();
+    assert.match(await auditPage.locator("#sourceRevisionList").innerText(), /Test revision/);
+    assert.match(await auditPage.locator("#sourceRevisionList").innerText(), /No verified saved copy/);
+    await auditPage.screenshot({ path: path.join(output, "source-revisions-ipad.png"), fullPage: true });
+    results.push("offline preparation reports missing copies, preserves ticks and exposes saved source revisions separately");
+
+    await auditPage.evaluate(async ({ fixtures, record, descriptor }) => {
+      const owner = deviceStorage.owner;
+      for (const [ui, key] of [[window.OpsDeckGpsUi, "gps"], [window.OpsDeckLvtoUi, "lvto"], [window.OpsDeckColdUi, "cold"]]) {
+        ui.setContext(owner, async () => fixtures[key]);
+        await ui.load();
+        const fixture = fixtures[key];
+        const backupKey = key === "cold" ? "cold-weather" : key;
+        await window.OpsDeckChecklistBackup.prepare(deviceStorage, owner, backupKey, fixture.content_sha256,
+          async () => ({ ...record, checklist_key: backupKey, content_sha256: fixture.content_sha256 }));
+      }
+      const configurations = ["LI-I", "LI-R-1-300", "LI-R-2-160", "LI-S-1-300", "LI-S-2-160", "DRY-I", "DRY-R", "DRY-S-1", "NSW-I", "NSW-R", "NSW-S-1", "WET-I-UP", "WET-R-UNSECURED", "WET-R-NOUPRIGHT", "WET-S"];
+      const mapping = [{ code: "TST", aliases: [], description: "Synthetic test", appearsOn: ["NOTOC"], expectation: "REQUIRED",
+        conditions: "Synthetic", crewAction: "Synthetic", source: { document: "Synthetic source", section: "Test", revision: "Test" }, verificationStatus: "VERIFIED_CURRENT_MANUAL" }];
+      const mobility = { policy_version: "synthetic", decision_branches: configurations.map(id => ({ id, battery_type: "TEST", configuration: "INSTALLED", status: "TEST", result_if_consistent: "Synthetic", conditions: [], location: ["HOLD"], notoc: { required: true }, sources: [{ evidence_class: "INTERNAL_BA", document: "Synthetic", section: "Test" }] })) };
+      await notocPolicyStore.save(deviceStorage, owner, { policy_version: "Synthetic test revision", mapping, mapping_sha256: await notocPolicyStore.digest(mapping),
+        mobility_policy: mobility, mobility_policy_sha256: await notocPolicyStore.digest(mobility) });
+      window.OpsDeckGoAroundPdf = window.OpsDeckPdfReference.mount({ storage: deviceStorage, descriptor });
+      await window.OpsDeckGoAroundPdf.setContext(owner, async () => record);
+      // Shell availability is isolated here; the real service-worker path is tested below.
+      checkOfflineShell = async () => true;
+      await checkOfflineReadiness();
+    }, { fixtures, record: referenceRecord, descriptor: referenceDescriptor });
+    assert.deepEqual(await auditPage.locator("#offlineReadinessList strong").allTextContents(), Array(10).fill("Prepared"));
+    assert.match(await auditPage.locator("#deviceReadinessStatus").innerText(), /Prepared · verified .*Z/);
+    await auditPage.evaluate(() => {
+      const hash = window.OpsDeckGpsChecklist.readSaved(deviceStorage, "policy", deviceStorage.owner).content_sha256;
+      window.OpsDeckChecklistBackup.forget(deviceStorage, deviceStorage.owner, "gps");
+      window.removedGpsHash = hash;
+    });
+    await auditPage.evaluate(() => checkOfflineReadiness());
+    assert.equal(await auditPage.locator("#openGpsButton .tool-offline-status").innerText(), "Not prepared for offline use");
+    assert.match(await auditPage.locator("#deviceReadinessStatus").innerText(), /not prepared/);
+    results.push("offline readiness verifies every saved source/PDF and withdraws Prepared when a required copy is missing");
+
+    await auditPage.goto(`${base}/?preview&view=ftl`);
+    await auditPage.evaluate(async () => {
+      setSignedInState({ id: "11111111-1111-4111-8111-111111111111", email: "synthetic@example.test" });
+      const state = serializeCalculatorState();
+      state.crewLimits[0].dutyDate = todayIso(); state.crewLimits[0].dutyStart = "08:00";
+      state.crewLimits[0].maximumFdp = { hours: "13", minutes: "0" };
+      applyCalculatorState(state);
+      calculatorLocalDirty = true; calculatorLocalModifiedAt = new Date().toISOString();
+      window.cloudCalculatorFixture = JSON.parse(JSON.stringify(state));
+      window.cloudCalculatorFixture.crewLimits[0].dutyStart = "09:00";
+      showRequestConflict(requests, requests, "2026-12-13T10:00:00.000Z");
+      await handleCalculatorCloudConflict({ state: window.cloudCalculatorFixture, updated_at: "2026-12-13T10:00:00.000Z" });
+    });
+    assert.equal(await auditPage.locator("#requestConflictDialog").isVisible(), true);
+    assert.equal(await auditPage.locator("#calculatorConflictDialog").isVisible(), false);
+    await auditPage.locator("#useCloudConflictButton").click();
+    assert.equal(await auditPage.locator("#calculatorConflictDialog").isVisible(), true);
+    assert.match(await auditPage.locator("#calculatorConflictCopies").innerText(), /08:00Z/);
+    assert.match(await auditPage.locator("#calculatorConflictCopies").innerText(), /09:00Z/);
+    const comparisonDownload = auditPage.waitForEvent("download");
+    await auditPage.locator("#downloadCalculatorCopiesButton").click();
+    const comparisonFile = await comparisonDownload;
+    const comparison = JSON.parse(fs.readFileSync(await comparisonFile.path(), "utf8"));
+    assert.equal(comparison.format, "opsdeck-calculator-comparison");
+    assert.equal(comparison.jumpseatRequests, undefined);
+    for (const [name, viewport] of [["ipad", { width: 834, height: 1194 }], ["iphone", { width: 390, height: 844 }]]) {
+      await auditPage.setViewportSize(viewport);
+      await auditPage.evaluate(fs.readFileSync(require.resolve("axe-core/axe.min.js"), "utf8"));
+      assert.deepEqual(await auditPage.evaluate(async () => (await axe.run(document, { runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"] } })).violations.map(v => v.id)), []);
+      assert.equal(await auditPage.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), true);
+      await auditPage.screenshot({ path: path.join(output, `calculator-conflict-${name}.png`), fullPage: true });
+    }
+    await auditPage.locator("#laterCalculatorConflictButton").click();
+    await auditPage.evaluate(() => openSettings());
+    await auditPage.locator("#reviewCalculatorConflictButton").click();
+    assert.equal(await auditPage.locator("#calculatorConflictDialog").isVisible(), true);
+    await auditPage.evaluate(async () => {
+      const original = supabaseClient.from.bind(supabaseClient);
+      supabaseClient.from = table => table !== "opsdeck_calculator_state" ? original(table) : ({
+        select() { return this; }, eq() { return this; }, async maybeSingle() {
+          return { data: { state: window.cloudCalculatorFixture, updated_at: new Date().toISOString() }, error: null };
+        },
+      });
+      await loadCloudCalculatorState({ forceCloud: true });
+      supabaseClient.from = original;
+    });
+    assert.equal(await auditPage.evaluate(() => pendingCalculatorConflict), null);
+    assert.equal(await auditPage.evaluate(() => calculatorCloudLoaded), true);
+    await auditPage.evaluate(() => handleCalculatorCloudConflict({ state: window.cloudCalculatorFixture, updated_at: new Date().toISOString() }));
+    await auditPage.evaluate(() => { startOfflineMode("Offline", true); });
+    assert.equal(await auditPage.locator("#calculatorConflictDialog").isVisible(), false);
+    results.push("calculator conflicts compare report times, export only calculator copies, remain reviewable and close safely offline");
+    await auditContext.close();
 
     const offline = await browser.newContext(); const offlinePage = await offline.newPage();
     await offlinePage.goto(`${base}/?preview&view=gps`);

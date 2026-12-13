@@ -24,6 +24,7 @@
     let generation = 0;
     let pending = null;
     let policy = null;
+    let sourceRecord = null;
     let hash = null;
     let state = null;
     let cloudLoaded = false;
@@ -326,6 +327,7 @@
       const previous = saved("progress");
       cachedPdf = null;
       policy = record.checklist;
+      sourceRecord = record;
       hash = digest;
       state = core.restoreState(policy, userId, hash, previous);
       restoredLabel.classList.toggle("hidden", !(previous?.policyHash === hash &&
@@ -384,6 +386,7 @@
             if (await core.policyHash(record.checklist, globalScope.crypto) !== hash) throw new Error("Invalid checklist");
             if (generation !== token) return;
             cloudLoaded = true;
+            sourceRecord = record;
           } else if (await acceptRecord(record, token)) cloudLoaded = true;
           else throw new Error("Invalid checklist");
           if (generation !== token) return;
@@ -421,6 +424,7 @@
       fetchBackup = backupLoader || null;
       pending = null;
       policy = null;
+      sourceRecord = null;
       state = null;
       hash = null;
       cloudLoaded = false;
@@ -492,7 +496,16 @@
         updateProgress();
       }
     });
-    globalScope[uiName] = { setContext, load, resume, forget, getStatus: () => ({ ready: Boolean(policy), saved: progressSaved }) };
+    async function prepareOffline() {
+      const token = generation;
+      await load();
+      if (token !== generation || !policy || !sourceRecord) return;
+      try {
+        globalScope.localStorage.setItem(core.storageKey("policy", userId), JSON.stringify({ ...sourceRecord, userId }));
+      } catch (_) { message("The checklist is open, but its offline copy could not be saved.", true); }
+      await preparePdf(token);
+    }
+    globalScope[uiName] = { setContext, load, prepareOffline, resume, forget, getStatus: () => ({ ready: Boolean(policy), saved: progressSaved }) };
     render();
   }
   mountChecklist(globalScope.OpsDeckGpsChecklist, "gps", "gps", "OpsDeckGpsUi");

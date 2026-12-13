@@ -92,6 +92,41 @@ function harness(storage = new Map(), backupApi = null) {
   };
 }
 
+test("preparing offline retries a missing PDF without reloading wording or changing progress", async () => {
+  const data = await record(); let sourceCalls = 0; let pdfCalls = 0; let available = false;
+  const backup = { async prepare(storage, owner, key, hash, loader) {
+    if (!loader) return null;
+    pdfCalls++;
+    return available ? { key, hash } : null;
+  } };
+  const page = harness(new Map(), backup);
+  await page.load("one", async () => { sourceCalls++; return data; }, async () => ({}));
+  page.tick("first"); page.markNotApplicable("second");
+  const before = page.progress(); const attempts = pdfCalls;
+  available = true;
+  await page.ui.prepareOffline();
+  assert.equal(sourceCalls, 1);
+  assert.equal(pdfCalls, attempts + 1);
+  assert.deepEqual(page.progress(), before);
+});
+
+test("preparing offline retries a failed source write without discarding in-memory ticks", async () => {
+  const data = await record(); const page = harness();
+  const write = page.window.localStorage.setItem;
+  let blocked = true;
+  page.window.localStorage.setItem = (key, value) => {
+    if (blocked && key === core.storageKey("policy", "one")) throw new Error("Temporary quota failure");
+    return write(key, value);
+  };
+  await page.load("one", async () => data);
+  page.tick("first"); const before = page.progress();
+  assert.equal(page.storage.has(core.storageKey("policy", "one")), false);
+  blocked = false;
+  await page.ui.prepareOffline();
+  assert.equal(JSON.parse(page.storage.get(core.storageKey("policy", "one"))).content_sha256, data.content_sha256);
+  assert.deepEqual(page.progress(), before);
+});
+
 test("GPS expiry clears ticks, N/A and section choices on offline reopening, retaining its source", async () => {
   const data = await record();
   const page = harness();
