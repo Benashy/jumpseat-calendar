@@ -9,7 +9,6 @@
 
   function mount({ storage, descriptor = GO_AROUND, backup = globalScope.OpsDeckChecklistBackup }) {
     const open = globalScope.document.querySelector("#goAroundOpenLink");
-    const download = globalScope.document.querySelector("#goAroundDownloadLink");
     const status = globalScope.document.querySelector("#goAroundPdfStatus");
     let owner = null;
     let loader = null;
@@ -22,11 +21,9 @@
     function clearLinks() {
       if (objectUrl) globalScope.URL.revokeObjectURL(objectUrl);
       objectUrl = null;
-      for (const link of [open, download]) {
-        link.removeAttribute("href");
-        link.setAttribute("aria-disabled", "true");
-        link.setAttribute("tabindex", "-1");
-      }
+      open.removeAttribute("href");
+      open.setAttribute("aria-disabled", "true");
+      open.setAttribute("tabindex", "-1");
     }
     async function ready(userId = owner) {
       if (!userId) return false;
@@ -61,12 +58,9 @@
         const saved = await ready(userId);
         if (!current()) return false;
         objectUrl = globalScope.URL.createObjectURL(new globalScope.Blob([verified.bytes], { type: "application/pdf" }));
-        for (const link of [open, download]) {
-          link.href = objectUrl;
-          link.removeAttribute("aria-disabled");
-          link.removeAttribute("tabindex");
-        }
-        download.download = verified.filename;
+        open.href = objectUrl;
+        open.removeAttribute("aria-disabled");
+        open.removeAttribute("tabindex");
         status.textContent = saved ? "Prepared for offline use." : "Available now. Offline copy could not be saved.";
         return true;
       })().catch(() => {

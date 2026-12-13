@@ -29,13 +29,14 @@ test("go-around production descriptor pins the exact approved version 8 binary",
   assert.equal(c.api.GO_AROUND.sha256, "5bcb03df7afd780b549c8c793ee1fc5e344e7e9f032d6468dd85ca1b35e7c358");
   assert.equal(c.api.GO_AROUND.filename, "A320neo_Go_Around_Cruise_Brief_v8.pdf");
 });
-test("reference PDF saves and opens the verified bytes, with a matching download filename", async () => {
+test("the go-around tile opens the verified PDF bytes without a forced download", async () => {
   const c = harness();
   assert.equal(await c.ui.setContext("owner", async () => record()), true);
   assert.equal(await c.ui.ready(), true);
   const link = c.nodes.get("#goAroundOpenLink");
   assert.equal(link.attributes["aria-disabled"], undefined);
-  assert.equal(c.nodes.get("#goAroundDownloadLink").download, descriptor.filename);
+  assert.equal(link.download, undefined);
+  assert.equal(c.nodes.has("#goAroundDownloadLink"), false);
   assert.deepEqual(Buffer.from(await c.urls.get(link.href).arrayBuffer()), pdf);
 });
 test("offline reopening uses the owner-specific saved PDF without a cloud call", async () => {

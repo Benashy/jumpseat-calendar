@@ -62,11 +62,15 @@ const mime = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css
       await window.OpsDeckGoAroundPdf.setContext(null);
       window.OpsDeckGoAroundPdf = window.OpsDeckPdfReference.mount({ storage: deviceStorage, descriptor });
       window.referenceLoadCalls = 0;
-      await window.OpsDeckGoAroundPdf.setContext(deviceStorage.owner, async () => {
-        window.referenceLoadCalls += 1;
-        if (cacheOnly) throw new Error("Offline");
-        return record;
-      });
+      const createUrl = URL.createObjectURL.bind(URL);
+      URL.createObjectURL = blob => { window.referenceBlob = blob; return createUrl(blob); };
+      try {
+        await window.OpsDeckGoAroundPdf.setContext(deviceStorage.owner, async () => {
+          window.referenceLoadCalls += 1;
+          if (cacheOnly) throw new Error("Offline");
+          return record;
+        });
+      } finally { URL.createObjectURL = createUrl; }
     }, { descriptor: referenceDescriptor, record: referenceRecord, cacheOnly });
   }
   async function populatedJumpseat(page, entry = false) {
@@ -94,8 +98,12 @@ const mime = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css
         if (view === "checks") {
           await prepareReference(page);
           assert.deepEqual(await page.locator(".checks-action-grid > *").evaluateAll(nodes => nodes.map(node => node.id || node.getAttribute("aria-label"))),
-            ["openNotocButton", "openColdButton", "openLvtoButton", "openGpsButton", "openRaCheckButton", "Go-around reference PDF"]);
+            ["openNotocButton", "openColdButton", "openLvtoButton", "openGpsButton", "openRaCheckButton", "goAroundOpenLink"]);
           assert.equal(await page.locator("#goAroundOpenLink").getAttribute("target"), "_blank");
+          assert.equal(await page.locator("#goAroundOpenLink strong").innerText(), "Go-around brief");
+          assert.equal(await page.locator("#goAroundDownloadLink").count(), 0);
+          assert.equal(await page.locator("#goAroundOpenLink a").count(), 0);
+          assert.doesNotMatch(await page.locator("#goAroundOpenLink").innerText(), /A320|version 8|Open PDF/);
         }
         if (view === "gps") await page.locator("[data-gps-item]").first().waitFor();
         if (view === "lvto") await page.locator("[data-lvto-check]").first().waitFor();
@@ -434,16 +442,20 @@ const mime = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css
     await referenceContext.addInitScript(() => Object.defineProperty(navigator, "onLine", { get: () => false, configurable: true }));
     await referencePage.reload(); await prepareReference(referencePage, true);
     assert.equal(await referencePage.evaluate(() => window.referenceLoadCalls), 0);
-    const referenceDownload = referencePage.waitForEvent("download");
-    await referencePage.locator("#goAroundDownloadLink").click();
-    const referenceFile = await referenceDownload;
-    assert.equal(referenceFile.suggestedFilename(), referenceDescriptor.filename);
-    assert.deepEqual(fs.readFileSync(await referenceFile.path()), referenceBytes);
+    assert.deepEqual(Buffer.from(await referencePage.evaluate(async () => Array.from(new Uint8Array(
+      await window.referenceBlob.arrayBuffer())))), referenceBytes);
+    assert.equal(await referencePage.locator("#goAroundOpenLink").getAttribute("download"), null);
+    const newScreen = referenceContext.waitForEvent("page");
+    await referencePage.locator("#goAroundOpenLink strong").click();
+    const pdfScreen = await newScreen;
+    // Headless engines cannot render native PDFs. Assert handoff, not viewer rendering.
+    assert.notEqual(pdfScreen, referencePage);
+    await pdfScreen.close();
     await referencePage.evaluate(() => window.OpsDeckGoAroundPdf.forget());
     assert.equal(await referencePage.locator("#goAroundOpenLink").getAttribute("href"), null);
     assert.equal(await referencePage.evaluate(() => window.OpsDeckGoAroundPdf.ready("local-preview")), false);
     await referenceContext.close();
-    results.push("go-around PDF: agreed Tools order, owner cache reopens offline, exact bytes download and sign-out removal");
+    results.push("go-around brief: full-tile new-screen handoff, exact offline PDF bytes and sign-out removal; native viewer requires device acceptance");
 
     const auditContext = await context({ viewport: { width: 834, height: 1194 } });
     const auditPage = await auditContext.newPage();
