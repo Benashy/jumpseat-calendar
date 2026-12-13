@@ -2,7 +2,7 @@ const STORAGE_KEY = "jumpseat-calendar-requests-v1";
 const REQUESTS_ENVELOPE_KEY = "opsdeck-jumpseat-state-v2";
 const JUMPSEAT_DRAFT_KEY = "opsdeck-jumpseat-draft-v1";
 const JUMPSEAT_DRAFT_SCHEMA_VERSION = 1;
-const APP_VERSION = "2.96";
+const APP_VERSION = "2.97";
 const CALCULATOR_STORAGE_KEY = "opsdeck-calculator-state-v1";
 const CALCULATOR_SCHEMA_VERSION = 5;
 const CREW_LIMIT_CAPS = { flight: 3, cabin: 6 };
@@ -871,6 +871,7 @@ function setPrivateChecklistContext(userId) {
     owner ? checklistRecordLoader("opsdeck_cold_checklist", owner) : null,
     owner ? checklistBackupLoader("cold-weather", owner) : null
   );
+  void window.OpsDeckGoAroundPdf?.setContext(owner, owner ? checklistBackupLoader("go-around", owner) : null);
 }
 
 async function requestPersistentDeviceStorage() {
@@ -2950,11 +2951,12 @@ async function checkOfflineReadiness() {
   const gpsPdf = await savedPdfReady(window.OpsDeckGpsChecklist, "gps", owner);
   const lvtoPdf = await savedPdfReady(window.OpsDeckLvtoChecklist, "lvto", owner);
   const coldPdf = await savedPdfReady(window.OpsDeckColdChecklist, "cold-weather", owner);
+  const goAroundPdf = Boolean(owner) && await window.OpsDeckGoAroundPdf?.ready(owner);
   const notoc = owner ? Boolean(await notocPolicyStore.load(deviceStorage, owner)) : false;
   if (generation !== sessionGeneration || owner !== deviceStorage.owner) { button.disabled = false; return; }
-  latestReadiness = { checkedAt: new Date().toISOString(), appVersion: APP_VERSION, shell, gps, lvto, cold, gpsPdf, lvtoPdf, coldPdf, notoc, localWrites };
+  latestReadiness = { checkedAt: new Date().toISOString(), appVersion: APP_VERSION, shell, gps, lvto, cold, gpsPdf, lvtoPdf, coldPdf, goAroundPdf, notoc, localWrites };
   list.replaceChildren();
-  for (const [label, ready] of [["App and calculators", shell], ["GPS interference", gps], ["GPS PDF backup", gpsPdf], ["Low-visibility take-off", lvto], ["Take-off PDF backup", lvtoPdf], ["Cold-weather operations", cold], ["Cold-weather PDF backup", coldPdf], ["NOTOC guidance", notoc], ["Local saving", localWrites && deviceStorage.saved && Boolean(owner)]]) {
+  for (const [label, ready] of [["App and calculators", shell], ["GPS interference", gps], ["GPS PDF backup", gpsPdf], ["Low-visibility take-off", lvto], ["Take-off PDF backup", lvtoPdf], ["Cold-weather operations", cold], ["Cold-weather PDF backup", coldPdf], ["Go-around reference PDF", goAroundPdf], ["NOTOC guidance", notoc], ["Local saving", localWrites && deviceStorage.saved && Boolean(owner)]]) {
     const row = document.createElement("li");
     const name = document.createElement("span");
     const result = document.createElement("strong");
@@ -2966,8 +2968,8 @@ async function checkOfflineReadiness() {
   }
   list.classList.remove("hidden");
   status.textContent = shell && gps && lvto && cold && notoc && deviceStorage.saved && owner ?
-    (gpsPdf && lvtoPdf && coldPdf ? "Saved checklists and PDF backups checked. Keep separate PDF copies before departure." :
-      "Saved checklists checked. Open the checklists online to prepare their PDF backups, then check again.") :
+    (gpsPdf && lvtoPdf && coldPdf && goAroundPdf ? "Saved checklists and PDFs checked. Keep separate PDF copies before departure." :
+      "Saved checklists checked. Open Tools and the checklists online to prepare their PDFs, then check again.") :
     "Connect, sign in and open the unconfirmed tools before departure. Reopen after an app update, then check again.";
   button.disabled = false;
 }
@@ -4244,6 +4246,7 @@ async function signOut(message = "Sign in to load and save your OpsDeck data.") 
   window.OpsDeckGpsUi?.forget();
   window.OpsDeckLvtoUi?.forget();
   window.OpsDeckColdUi?.forget();
+  window.OpsDeckGoAroundPdf?.forget();
   if (owner) deviceStorage.removeItem(notocPolicyStore.cacheKey(owner));
   // Block late token refresh writes as well as clearing the existing local session.
   authCleanup = supabaseClient?.auth.signOut({ scope: "local" }).catch(() => {}) || Promise.resolve();
@@ -4285,6 +4288,7 @@ async function refreshCloudData() {
   await window.OpsDeckGpsUi?.load({ force: true });
   await window.OpsDeckLvtoUi?.load({ force: true });
   await window.OpsDeckColdUi?.load({ force: true });
+  await window.OpsDeckGoAroundPdf?.load();
 }
 
 function setTelegramStatus(message, isError = false, isSuccess = false, isWarning = false) {
@@ -4639,7 +4643,7 @@ elements.requestForm.addEventListener("keydown", (event) => {
 
 elements.jumpseatToolTab.addEventListener("click", () => setActiveTool("jumpseat"));
 elements.ftlToolTab.addEventListener("click", () => setActiveTool("ftl"));
-elements.checksToolTab.addEventListener("click", () => setActiveTool("checks"));
+elements.checksToolTab.addEventListener("click", () => { setActiveTool("checks"); void window.OpsDeckGoAroundPdf?.load(); });
 elements.openRaCheckButton.addEventListener("click", () => setActiveTool("ra"));
 elements.openNotocButton.addEventListener("click", () => setActiveTool("notoc"));
 elements.openGpsButton.addEventListener("click", () => setActiveTool("gps"));
@@ -4815,6 +4819,7 @@ window.addEventListener("keydown", (event) => {
 });
 
 initialiseAppearance();
+window.OpsDeckGoAroundPdf = window.OpsDeckPdfReference.mount({ storage: deviceStorage });
 document.querySelector("#appVersionStatus").textContent = `Version ${APP_VERSION} on this device`;
 setSelectedDate(todayIso());
 clearForm();

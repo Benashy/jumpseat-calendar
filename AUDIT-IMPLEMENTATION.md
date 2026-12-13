@@ -1,5 +1,17 @@
 # September Product Audit Implementation
 
+## 13 December 2026: Approved Go-Around PDF Reference
+
+Prepared release: v2.97, cloud-sync-149, offline cache v165.
+
+- Ben's exact version 8 personal-reference PDF was received and its explicit approval checked in the source chat. The original, received copy and private database bytes share SHA-256 `5bcb03df7afd780b549c8c793ee1fc5e344e7e9f032d6468dd85ca1b35e7c358` (190,445 bytes). No PDF content, artwork or metadata was changed during integration.
+- Tools follows the requested order: NOTOC, cold-weather operations, low-visibility take-off, GPS interference, RA Position Check, go-around reference. The last item opens/downloads the PDF, not an interactive checklist.
+- Reuses the existing owner-readable PDF store without schema, grants or auth changes. The reference is pinned to the approved digest and filename, prepares a verified owner-specific offline copy, reports storage failure, and clears cached access/links on explicit sign-out. Owner and unrelated-identity reads were exercised against the database, and browser-role writes remain denied.
+- Offline readiness includes the go-around PDF. Public website assets contain its descriptor only, never the PDF bytes or procedure text. Existing checklist payloads and PDF digests are unchanged.
+- Verification: 307 unit tests, 83 product/UI browser checks plus 6 real-SDK offline-auth checks in each engine, with the approved private PDF used for local download comparisons. Synthetic PDF data is used in public CI. iPad landscape/portrait/split and iPhone light/night layouts were reviewed; physical iPad PDF handoff remains a device acceptance check.
+
+The requested wider product audit follows integration and is recommendation-only. Do not silently implement its proposals or change approved procedure wording. The PDF remains Ben's personal reference; the source chat's software/effectivity limitations are not resolved by its inclusion in the app.
+
 ## 20 October 2026: Cold-Weather Practice Checklist
 
 Prepared release: v2.93, cloud-sync-145, offline cache v161.

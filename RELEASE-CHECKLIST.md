@@ -4,6 +4,7 @@
 
 1. Read the current worktree and preserve unrelated changes. Keep private procedures, PDF bytes, credentials and real test records out of public source and artifacts.
 2. Record whether operational wording changes. For a GPS or LVTO wording change, update the PDF from the same approved source, visually inspect it, and publish both private records together. Interface-only changes do not require a new PDF.
+   PDF-only references are pinned to the approved binary digest. Never rebuild or restyle an approved PDF during app integration. Keep its bytes outside public source/assets; verify owner access, other-user/anonymous denial, offline reopening and byte-identical download.
 3. Run `supabase/check-private-release.sql` through the authorised database connection. Save its metadata-only JSON result outside the repository. Run `node scripts/check-private-release.mjs <result.json>` against `checklist-release.json`. A mismatched or missing PDF blocks release. Update the manifest only after verification, not to silence a failure.
 4. Use `pnpm install --frozen-lockfile --ignore-scripts`. Increment the release, then run `pnpm run prepare:release` after the last app edit. This regenerates inline-script CSP hashes and exact offline-file digests.
 5. Run `pnpm run check`, `pnpm run check:reliability` and `pnpm run test:browser`. Repeat with `BROWSER_ENGINE=webkit`. Review screenshots on iPad landscape, portrait, split view and iPhone, including night mode. Automated accessibility checks do not replace VoiceOver and real-device testing.

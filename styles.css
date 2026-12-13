@@ -4526,6 +4526,14 @@ html[data-theme="night"] input[type="time"] {
   color: var(--muted);
 }
 
+.reference-pdf-card { grid-template-columns: 48px minmax(0, 1fr) 44px; }
+.reference-pdf-open { display: inline-flex; align-items: center; min-height: 44px; width: fit-content; color: var(--good); font-weight: 700; text-decoration: none; }
+.reference-pdf-open:visited { color: var(--good); }
+.reference-pdf-open:hover { text-decoration: underline; text-underline-offset: 3px; }
+.reference-pdf-open:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.reference-pdf-card [aria-disabled="true"] { color: var(--muted); cursor: default; }
+.reference-pdf-card .icon-button[aria-disabled="true"] { opacity: 0.6; }
+
 .tool-title-row {
   display: flex;
   align-items: center;

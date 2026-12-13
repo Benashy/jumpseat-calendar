@@ -50,6 +50,25 @@ const mime = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css
     await c.route("**/*", (route) => new URL(route.request().url()).origin === base ? route.continue() : route.abort());
     return c;
   };
+  const referenceBytes = process.env.PRIVATE_REFERENCE_PDF ? fs.readFileSync(process.env.PRIVATE_REFERENCE_PDF) :
+    Buffer.from("%PDF-1.4\n% synthetic reference test\n%%EOF\n");
+  const referenceHash = require("node:crypto").createHash("sha256").update(referenceBytes).digest("hex");
+  const referenceDescriptor = { key: "go-around", sha256: referenceHash,
+    filename: process.env.PRIVATE_REFERENCE_PDF ? "A320neo_Go_Around_Cruise_Brief_v8.pdf" : "Synthetic-Reference.pdf" };
+  const referenceRecord = { checklist_key: "go-around", content_sha256: referenceHash, pdf_sha256: referenceHash,
+    filename: referenceDescriptor.filename, pdf_base64: referenceBytes.toString("base64") };
+  async function prepareReference(page, cacheOnly = false) {
+    await page.evaluate(async ({ descriptor, record, cacheOnly }) => {
+      await window.OpsDeckGoAroundPdf.setContext(null);
+      window.OpsDeckGoAroundPdf = window.OpsDeckPdfReference.mount({ storage: deviceStorage, descriptor });
+      window.referenceLoadCalls = 0;
+      await window.OpsDeckGoAroundPdf.setContext(deviceStorage.owner, async () => {
+        window.referenceLoadCalls += 1;
+        if (cacheOnly) throw new Error("Offline");
+        return record;
+      });
+    }, { descriptor: referenceDescriptor, record: referenceRecord, cacheOnly });
+  }
   try {
     for (const [name, viewport] of [["ipad-landscape", { width: 1194, height: 834 }], ["ipad-portrait", { width: 834, height: 1194 }], ["ipad-split", { width: 507, height: 834 }], ["iphone", { width: 390, height: 844 }]]) {
       const c = await context({ viewport }); const page = await c.newPage(); const errors = [];
@@ -60,13 +79,19 @@ const mime = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css
       });
       for (const view of ["checks", "ftl", "gps", "lvto", "cold", "ra", "settings"]) {
         await page.goto(`${base}/?preview&view=${view}`);
+        if (view === "checks") {
+          await prepareReference(page);
+          assert.deepEqual(await page.locator(".checks-action-grid > *").evaluateAll(nodes => nodes.map(node => node.id || node.getAttribute("aria-label"))),
+            ["openNotocButton", "openColdButton", "openLvtoButton", "openGpsButton", "openRaCheckButton", "Go-around reference PDF"]);
+          assert.equal(await page.locator("#goAroundOpenLink").getAttribute("target"), "_blank");
+        }
         if (view === "gps") await page.locator("[data-gps-item]").first().waitFor();
         if (view === "lvto") await page.locator("[data-lvto-check]").first().waitFor();
         if (view === "cold") await page.locator("#coldView [data-gps-item]").first().waitFor();
         if (view === "settings") {
           await page.locator("#checkOfflineButton").click();
           await page.locator("#offlineReadinessList").waitFor();
-          assert.equal(await page.locator("#offlineReadinessList li").count(), 9);
+          assert.equal(await page.locator("#offlineReadinessList li").count(), 10);
         }
         if (view === "ftl") {
           await page.locator("#ftlClarifications").evaluate((element) => { element.open = true; });
@@ -95,6 +120,7 @@ const mime = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css
       const c = await context({ viewport: { width: 834, height: 1194 }, colorScheme }); const page = await c.newPage();
       for (const view of ["checks", "ftl", "gps", "lvto", "cold", "ra", "settings"]) {
         await page.goto(`${base}/?preview&view=${view}`);
+        if (view === "checks") await prepareReference(page);
         if (view === "gps") await page.locator("[data-gps-item]").first().waitFor();
         if (view === "lvto") await page.locator("[data-lvto-check]").first().waitFor();
         if (view === "cold") await page.locator("#coldView [data-gps-item]").first().waitFor();
@@ -386,6 +412,25 @@ const mime = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css
       assert.equal(await page.evaluate(key => localStorage.getItem(OpsDeckChecklistBackup.storageKey("pdf-test-owner", key === "cold" ? "cold-weather" : key)), key), null);
       await c.close(); results.push(`${key}: verified PDF downloads offline and is removed on sign-out`);
     }
+
+    const referenceContext = await context(); const referencePage = await referenceContext.newPage();
+    await referencePage.goto(`${base}/?preview&view=checks`);
+    await prepareReference(referencePage);
+    assert.match(await referencePage.locator("#goAroundOpenLink").getAttribute("href"), /^blob:/);
+    assert.equal(await referencePage.locator("#goAroundPdfStatus").innerText(), "Saved on this device.");
+    await referenceContext.addInitScript(() => Object.defineProperty(navigator, "onLine", { get: () => false, configurable: true }));
+    await referencePage.reload(); await prepareReference(referencePage, true);
+    assert.equal(await referencePage.evaluate(() => window.referenceLoadCalls), 0);
+    const referenceDownload = referencePage.waitForEvent("download");
+    await referencePage.locator("#goAroundDownloadLink").click();
+    const referenceFile = await referenceDownload;
+    assert.equal(referenceFile.suggestedFilename(), referenceDescriptor.filename);
+    assert.deepEqual(fs.readFileSync(await referenceFile.path()), referenceBytes);
+    await referencePage.evaluate(() => window.OpsDeckGoAroundPdf.forget());
+    assert.equal(await referencePage.locator("#goAroundOpenLink").getAttribute("href"), null);
+    assert.equal(await referencePage.evaluate(() => window.OpsDeckGoAroundPdf.ready("local-preview")), false);
+    await referenceContext.close();
+    results.push("go-around PDF: agreed Tools order, owner cache reopens offline, exact bytes download and sign-out removal");
 
     const offline = await browser.newContext(); const offlinePage = await offline.newPage();
     await offlinePage.goto(`${base}/?preview&view=gps`);
