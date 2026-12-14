@@ -1,33 +1,59 @@
 (function attachPdfReference(globalScope) {
   "use strict";
 
+  const EFATO = Object.freeze({
+    key: "efato",
+    id: "efato",
+    label: "Engine failure after take-off PDF",
+    revision: "REV 10 (file v10.1) · 14 December 2026",
+    sha256: "c21d87dd48b8d084e57b3f720203e55431510a48168ea282e53238da4d47dfbb",
+    filename: "A320neo_Engine_Failure_After_Takeoff_Brief_v10.1.pdf",
+  });
   const GO_AROUND = Object.freeze({
     key: "go-around",
+    id: "goAround",
+    label: "Go-around reference PDF",
+    revision: "Version 8 · 13 December 2026",
     sha256: "5bcb03df7afd780b549c8c793ee1fc5e344e7e9f032d6468dd85ca1b35e7c358",
     filename: "A320neo_Go_Around_Cruise_Brief_v8.pdf",
   });
 
   function mount({ storage, descriptor = GO_AROUND, backup = globalScope.OpsDeckChecklistBackup }) {
-    const open = globalScope.document.querySelector("#goAroundOpenLink");
-    const status = globalScope.document.querySelector("#goAroundPdfStatus");
+    const open = globalScope.document.querySelector(`#${descriptor.id}OpenLink`);
+    const status = globalScope.document.querySelector(`#${descriptor.id}PdfStatus`);
+    const disk = storage.getPersistedItem ? { getItem: storage.getPersistedItem } : storage;
     let owner = null;
     let loader = null;
     let generation = 0;
     let pending = null;
     let loaderRevision = 0;
     let objectUrl = null;
+    let activeRecord = null;
 
     const matches = (record) => record?.pdf_sha256 === descriptor.sha256 && record.filename === descriptor.filename;
     function clearLinks() {
       if (objectUrl) globalScope.URL.revokeObjectURL(objectUrl);
       objectUrl = null;
+      activeRecord = null;
+      status.className = "";
+      status.title = "";
       open.removeAttribute("href");
       open.setAttribute("aria-disabled", "true");
       open.setAttribute("tabindex", "-1");
     }
     async function ready(userId = owner) {
       if (!userId) return false;
-      return matches(await backup.readSaved(storage, userId, descriptor.key, descriptor.sha256));
+      return matches(await backup.readSaved(disk, userId, descriptor.key, descriptor.sha256));
+    }
+    async function prepareOffline() {
+      if (!objectUrl) return load();
+      const userId = owner;
+      const record = activeRecord;
+      const token = generation;
+      const current = () => token === generation && userId === owner;
+      if (await ready(userId) || !current()) return;
+      // Re-save the verified, open copy without requesting a second download.
+      await backup.prepare(storage, userId, descriptor.key, descriptor.sha256, async () => record, current);
     }
     async function load() {
       if (objectUrl) return true;
@@ -55,13 +81,13 @@
           return false;
         }
         const verified = await backup.verify(record, descriptor.key, descriptor.sha256, globalScope.crypto, globalScope.atob.bind(globalScope));
-        const saved = await ready(userId);
         if (!current()) return false;
+        activeRecord = record;
         objectUrl = globalScope.URL.createObjectURL(new globalScope.Blob([verified.bytes], { type: "application/pdf" }));
         open.href = objectUrl;
         open.removeAttribute("aria-disabled");
         open.removeAttribute("tabindex");
-        status.textContent = saved ? "Prepared for offline use." : "Available now. Offline copy could not be saved.";
+        status.textContent = "Checking offline availability...";
         return true;
       })().catch(() => {
         if (current()) { clearLinks(); status.textContent = "PDF unavailable. Reconnect and try again."; }
@@ -94,10 +120,10 @@
       return setContext(null);
     }
     clearLinks();
-    return { setContext, load, ready, forget };
+    return { descriptor, status, setContext, load, prepareOffline, ready, forget, get available() { return Boolean(objectUrl); } };
   }
 
-  const api = { GO_AROUND, mount };
+  const api = { EFATO, GO_AROUND, mount };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else globalScope.OpsDeckPdfReference = api;
 })(typeof globalThis !== "undefined" ? globalThis : window);

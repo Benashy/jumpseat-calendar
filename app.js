@@ -2,7 +2,7 @@ const STORAGE_KEY = "jumpseat-calendar-requests-v1";
 const REQUESTS_ENVELOPE_KEY = "opsdeck-jumpseat-state-v2";
 const JUMPSEAT_DRAFT_KEY = "opsdeck-jumpseat-draft-v1";
 const JUMPSEAT_DRAFT_SCHEMA_VERSION = 1;
-const APP_VERSION = "2.99";
+const APP_VERSION = "2.100";
 const CALCULATOR_STORAGE_KEY = "opsdeck-calculator-state-v1";
 const CALCULATOR_SCHEMA_VERSION = 5;
 const CREW_LIMIT_CAPS = { flight: 3, cabin: 6 };
@@ -888,7 +888,13 @@ function setPrivateChecklistContext(userId) {
     owner ? checklistRecordLoader("opsdeck_cold_checklist", owner) : null,
     owner ? checklistBackupLoader("cold-weather", owner) : null
   );
-  void window.OpsDeckGoAroundPdf?.setContext(owner, owner ? checklistBackupLoader("go-around", owner) : null);
+  const loading = briefingSheets.map(sheet =>
+    sheet.setContext(owner, owner ? checklistBackupLoader(sheet.descriptor.key, owner) : null));
+  if (owner && !elements.checksView.classList.contains("hidden")) {
+    void Promise.all(loading).then(() => {
+      if (deviceStorage.owner === owner) return checkOfflineReadiness();
+    });
+  }
 }
 
 async function requestPersistentDeviceStorage() {
@@ -1063,7 +1069,7 @@ function setActiveTool(toolName) {
   if (isGps) { window.OpsDeckGpsUi?.resume(); void window.OpsDeckGpsUi?.load(); }
   if (isLvto) { window.OpsDeckLvtoUi?.resume(); void window.OpsDeckLvtoUi?.load(); }
   if (isCold) { window.OpsDeckColdUi?.resume(); void window.OpsDeckColdUi?.load(); }
-  if (isChecks) void window.OpsDeckGoAroundPdf?.load().then(() => checkOfflineReadiness());
+  if (isChecks) void Promise.all(briefingSheets.map(sheet => sheet.load())).then(checkOfflineReadiness);
   if (isFtl) updateCalculatorAgeWarning();
 }
 
@@ -2977,7 +2983,10 @@ async function updateSourceVersions() {
     entries.push([label, policy ? [policy.revision, ...new Set((policy.sources || []).map(source =>
       [source.document, source.revision, source.section, source.pages ? `p${source.pages}` : ""].filter(Boolean).join(" · ")))].filter(Boolean) : ["No verified saved copy."]]);
   }
-  entries.push(["Go-around reference PDF", await window.OpsDeckGoAroundPdf?.ready(owner) ? ["Version 8 · 13 December 2026 · Ben's approved personal reference. Not BA/Airbus approval."] : ["No verified saved copy."]]);
+  for (const sheet of briefingSheets) {
+    const { label, revision } = sheet.descriptor;
+    entries.push([label, await sheet.ready(owner) ? [`${revision} · Ben's approved personal reference. Not BA/Airbus approval.`] : ["No verified saved copy."]]);
+  }
   if (owner !== deviceStorage.owner || token !== sessionGeneration) return;
   const list = document.querySelector("#sourceRevisionList");
   list.replaceChildren();
@@ -3005,7 +3014,7 @@ async function prepareOfflineTools() {
         await ui?.prepareOffline().catch(() => {});
       }
       if (!current()) return;
-      await window.OpsDeckGoAroundPdf?.load().catch(() => {});
+      await Promise.all(briefingSheets.map(sheet => sheet.prepareOffline().catch(() => false)));
       if (!current()) return;
       await loadNotocPolicy().catch(() => {});
       if (!current()) return;
@@ -3013,6 +3022,13 @@ async function prepareOfflineTools() {
     }
     if (current()) await checkOfflineReadiness();
   } finally { offlinePreparationPending = false; button.disabled = false; }
+}
+
+function showToolReadiness(indicator, prepared, checkedAt) {
+  indicator.textContent = prepared ? "Prepared for offline use" : "Not prepared for offline use";
+  indicator.classList.toggle("tool-prepared", prepared);
+  indicator.classList.toggle("tool-unprepared", !prepared);
+  indicator.title = prepared ? `Verified ${referenceTimestamp(checkedAt)}` : "Prepare for offline use in Settings";
 }
 
 async function checkOfflineReadiness() {
@@ -3032,14 +3048,25 @@ async function checkOfflineReadiness() {
   const gpsPdf = await savedPdfReady(window.OpsDeckGpsChecklist, "gps", owner);
   const lvtoPdf = await savedPdfReady(window.OpsDeckLvtoChecklist, "lvto", owner);
   const coldPdf = await savedPdfReady(window.OpsDeckColdChecklist, "cold-weather", owner);
-  const goAroundPdf = Boolean(owner) && await window.OpsDeckGoAroundPdf?.ready(owner);
+  const references = await Promise.all(briefingSheets.map(async sheet => ({
+    sheet, saved: Boolean(owner) && await sheet.ready(owner),
+  })));
   const notocRecord = owner ? await notocPolicyStore.load(deviceStorage, owner) : null;
   const notoc = Boolean(notocRecord?.mapping && notocRecord?.mobilityPolicy);
   if (checkId !== readinessGeneration) return;
   if (generation !== sessionGeneration || owner !== deviceStorage.owner) { button.disabled = false; return; }
-  latestReadiness = { checkedAt: new Date().toISOString(), appVersion: APP_VERSION, shell, gps, lvto, cold, gpsPdf, lvtoPdf, coldPdf, goAroundPdf, notoc, localWrites };
+  const canSave = Boolean(localWrites && deviceStorage.saved && owner);
+  const referenceStatus = Object.fromEntries(references.map(({ sheet, saved }) => [`${sheet.descriptor.id}Pdf`, saved]));
+  latestReadiness = { checkedAt: new Date().toISOString(), appVersion: APP_VERSION, shell, gps, lvto, cold, gpsPdf, lvtoPdf, coldPdf, ...referenceStatus, notoc, localWrites };
   list.replaceChildren();
-  for (const [label, ready] of [["App and calculators", shell], ["GPS interference", gps], ["GPS PDF backup", gpsPdf], ["Low-visibility take-off", lvto], ["Take-off PDF backup", lvtoPdf], ["Cold-weather operations", cold], ["Cold-weather PDF backup", coldPdf], ["Go-around reference PDF", goAroundPdf], ["NOTOC guidance", notoc], ["Local saving", localWrites && deviceStorage.saved && Boolean(owner)]]) {
+  const checks = [
+    ["App and calculators", shell], ["GPS interference", gps], ["GPS PDF backup", gpsPdf],
+    ["Low-visibility take-off", lvto], ["Take-off PDF backup", lvtoPdf],
+    ["Cold-weather operations", cold], ["Cold-weather PDF backup", coldPdf],
+    ...references.map(({ sheet, saved }) => [sheet.descriptor.label, saved]),
+    ["NOTOC guidance", notoc], ["Local saving", canSave],
+  ];
+  for (const [label, ready] of checks) {
     const row = document.createElement("li");
     const name = document.createElement("span");
     const result = document.createElement("strong");
@@ -3050,18 +3077,17 @@ async function checkOfflineReadiness() {
     list.append(row);
   }
   list.classList.remove("hidden");
-  const allReady = shell && gps && lvto && cold && notoc && gpsPdf && lvtoPdf && coldPdf && goAroundPdf && localWrites && deviceStorage.saved && owner;
+  const allReady = checks.every(([, ready]) => ready);
   status.textContent = allReady ? `Prepared · verified ${referenceTimestamp(latestReadiness.checkedAt)}. Keep separate PDF copies before departure.` :
     "Some copies are not prepared. Connect and sign in for cloud sync, then select Prepare for offline use. Saved tools remain available.";
-  for (const [id, ready] of [["openGpsButton", gps && gpsPdf], ["openLvtoButton", lvto && lvtoPdf], ["openColdButton", cold && coldPdf], ["openNotocButton", notoc]]) {
+  for (const [id, ready] of [["openGpsButton", gps && gpsPdf], ["openLvtoButton", lvto && lvtoPdf], ["openColdButton", cold && coldPdf], ["openNotocButton", notoc], ["openRaCheckButton", shell]]) {
     const card = document.querySelector(`#${id} .checks-action-copy`);
     let indicator = card.querySelector(".tool-offline-status");
     if (!indicator) { indicator = document.createElement("small"); indicator.className = "tool-offline-status"; card.append(indicator); }
-    const prepared = Boolean(ready && shell && localWrites && deviceStorage.saved && owner);
-    indicator.textContent = prepared ? "Prepared for offline use" : "Not prepared for offline use";
-    indicator.classList.toggle("tool-prepared", prepared);
-    indicator.classList.toggle("tool-unprepared", !prepared);
-    indicator.title = prepared ? `Verified ${referenceTimestamp(latestReadiness.checkedAt)}` : "Prepare for offline use in Settings";
+    showToolReadiness(indicator, Boolean(ready && shell && canSave), latestReadiness.checkedAt);
+  }
+  for (const { sheet, saved } of references) {
+    if (sheet.available) showToolReadiness(sheet.status, saved && shell && canSave, latestReadiness.checkedAt);
   }
   await updateSourceVersions();
   button.disabled = false;
@@ -4475,7 +4501,7 @@ async function signOut(message = "Sign in to load and save your OpsDeck data.") 
   window.OpsDeckGpsUi?.forget();
   window.OpsDeckLvtoUi?.forget();
   window.OpsDeckColdUi?.forget();
-  window.OpsDeckGoAroundPdf?.forget();
+  for (const sheet of briefingSheets) sheet.forget();
   if (owner) deviceStorage.removeItem(notocPolicyStore.cacheKey(owner));
   // Block late token refresh writes as well as clearing the existing local session.
   authCleanup = supabaseClient?.auth.signOut({ scope: "local" }).catch(() => {}) || Promise.resolve();
@@ -4517,7 +4543,8 @@ async function refreshCloudData() {
   await window.OpsDeckGpsUi?.load({ force: true });
   await window.OpsDeckLvtoUi?.load({ force: true });
   await window.OpsDeckColdUi?.load({ force: true });
-  await window.OpsDeckGoAroundPdf?.load();
+  await Promise.all(briefingSheets.map(sheet => sheet.prepareOffline()));
+  await checkOfflineReadiness();
 }
 
 function setTelegramStatus(message, isError = false, isSuccess = false, isWarning = false) {
@@ -5065,7 +5092,9 @@ window.addEventListener("keydown", (event) => {
 });
 
 initialiseAppearance();
-window.OpsDeckGoAroundPdf = window.OpsDeckPdfReference.mount({ storage: deviceStorage });
+const briefingSheets = [window.OpsDeckPdfReference.EFATO, window.OpsDeckPdfReference.GO_AROUND].map(
+  descriptor => window.OpsDeckPdfReference.mount({ storage: deviceStorage, descriptor })
+);
 document.querySelector("#appVersionStatus").textContent = `Version ${APP_VERSION} on this device`;
 setSelectedDate(todayIso());
 clearForm();

@@ -20,6 +20,14 @@
       catch (_) { return memory.get(target) ?? null; }
     }
 
+    // Readiness must not count the in-memory fallback used after a failed write.
+    function getPersistedItem(key) {
+      const target = physicalKey(key);
+      if (failed.has(target) || (PRIVATE_KEYS.has(key) && !owner)) return null;
+      try { return getStorage().getItem(target); }
+      catch (_) { return null; }
+    }
+
     function setItem(key, value) {
       const target = physicalKey(key);
       memory.set(target, String(value));
@@ -94,7 +102,7 @@
       } catch (_) { failed.add(key); changed(); return false; }
     }
 
-    return { getItem, setItem, removeItem, setOwner, forgetOwner, probe,
+    return { getItem, getPersistedItem, setItem, removeItem, setOwner, forgetOwner, probe,
       get owner() { return owner; }, get saved() { return failed.size === 0; } };
   }
 
