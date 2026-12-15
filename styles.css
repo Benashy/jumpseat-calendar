@@ -4454,6 +4454,7 @@ html[data-theme="night"] input[type="time"] {
 }
 
 @media (min-width: 1050px) {
+  .briefing-sheets { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .checks-action-grid:not(.briefing-sheets) { grid-template-columns: repeat(6, minmax(0, 1fr)); }
   .checks-action-grid:not(.briefing-sheets) > * { grid-column: span 2; }
   .checks-action-grid:not(.briefing-sheets) > :nth-last-child(-n+2) { grid-column: span 3; }

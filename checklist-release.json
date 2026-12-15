@@ -1,7 +1,12 @@
 {
-  "reviewedOn": "2026-12-14",
+  "reviewedOn": "2026-12-15",
   "wordingChanged": false,
   "checklists": {
+    "rto": {
+      "pdfOnly": true,
+      "contentSha256": "5c89c2cc29d6c47914adeeaf8691d9f4fc007f63b8fb8f29ede931c4877ffb63",
+      "pdfSha256": "5c89c2cc29d6c47914adeeaf8691d9f4fc007f63b8fb8f29ede931c4877ffb63"
+    },
     "efato": {
       "pdfOnly": true,
       "contentSha256": "c21d87dd48b8d084e57b3f720203e55431510a48168ea282e53238da4d47dfbb",

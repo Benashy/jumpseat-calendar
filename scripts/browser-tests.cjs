@@ -50,9 +50,12 @@ const mime = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css
     await c.route("**/*", (route) => new URL(route.request().url()).origin === base ? route.continue() : route.abort());
     return c;
   };
-  const { EFATO, GO_AROUND } = require("../reference-pdf");
-  const references = [EFATO, GO_AROUND].map(sheet => {
-    const file = sheet === EFATO ? process.env.PRIVATE_EFATO_PDF : process.env.PRIVATE_REFERENCE_PDF;
+  const { RTO, EFATO, GO_AROUND } = require("../reference-pdf");
+  const references = [
+    [RTO, process.env.PRIVATE_RTO_PDF],
+    [EFATO, process.env.PRIVATE_EFATO_PDF],
+    [GO_AROUND, process.env.PRIVATE_REFERENCE_PDF],
+  ].map(([sheet, file]) => {
     const bytes = file ? fs.readFileSync(file) : Buffer.from(`%PDF-1.4\n% synthetic ${sheet.key} test\n%%EOF\n`);
     const sha256 = require("node:crypto").createHash("sha256").update(bytes).digest("hex");
     if (file) assert.equal(sha256, sheet.sha256, "Unexpected private PDF");
@@ -73,6 +76,7 @@ const mime = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css
       };
       try {
         for (const [i, { descriptor, record }] of references.entries()) {
+          if (briefingSheets[i].descriptor.key !== descriptor.key) throw new Error("Unexpected briefing sheet order");
           await briefingSheets[i].setContext(null);
           const sheet = window.OpsDeckPdfReference.mount({ storage: deviceStorage, descriptor });
           briefingSheets[i] = sheet;
@@ -114,12 +118,12 @@ const mime = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css
           assert.deepEqual(await page.locator(".checks-action-grid").evaluateAll(groups => groups.map(group =>
             Array.from(group.children, node => node.id))), [
             ["openNotocButton", "openColdButton", "openLvtoButton", "openGpsButton", "openRaCheckButton"],
-            ["efatoOpenLink", "goAroundOpenLink"],
+            ["rtoOpenLink", "efatoOpenLink", "goAroundOpenLink"],
           ]);
-          assert.deepEqual(await page.locator(".reference-pdf-card strong").allTextContents(), ["Engine failure after take-off", "Go-around brief"]);
+          assert.deepEqual(await page.locator(".reference-pdf-card strong").allTextContents(), ["Rejected take-off", "Engine failure after take-off", "Go-around brief"]);
           assert.equal(await page.locator(".briefing-sheets [download], .reference-pdf-card a").count(), 0);
-          assert.doesNotMatch(await page.locator(".briefing-sheets").innerText(), /A320|version 8|v10|REV 10|Open PDF/);
-          assert.equal(await page.locator(".reference-pdf-card[target='_blank'][rel='noopener']").count(), 2);
+          assert.doesNotMatch(await page.locator(".briefing-sheets").innerText(), /A320|version 8|v9|DRAFT 09|v10|REV 10|Open PDF/);
+          assert.equal(await page.locator(".reference-pdf-card[target='_blank'][rel='noopener']").count(), references.length);
         }
         if (view === "gps") await page.locator("[data-gps-item]").first().waitFor();
         if (view === "lvto") await page.locator("[data-lvto-check]").first().waitFor();
@@ -127,7 +131,7 @@ const mime = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css
         if (view === "settings") {
           await page.locator("#checkOfflineButton").click();
           await page.locator("#offlineReadinessList").waitFor();
-          assert.equal(await page.locator("#offlineReadinessList li").count(), 11);
+          assert.equal(await page.locator("#offlineReadinessList li").count(), 12);
         }
         if (view === "ftl") {
           await page.locator("#ftlClarifications").evaluate((element) => { element.open = true; });
@@ -160,7 +164,7 @@ const mime = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css
         if (view === "checks") {
           await prepareReference(page);
           await page.evaluate(async () => { checkOfflineShell = async () => true; await checkOfflineReadiness(); });
-          assert.equal(await page.locator(".briefing-sheets .tool-prepared").count(), 2);
+          assert.equal(await page.locator(".briefing-sheets .tool-prepared").count(), references.length);
         }
         if (view === "gps") await page.locator("[data-gps-item]").first().waitFor();
         if (view === "lvto") await page.locator("[data-lvto-check]").first().waitFor();
@@ -457,9 +461,9 @@ const mime = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css
     const referenceContext = await context(); const referencePage = await referenceContext.newPage();
     await referencePage.goto(`${base}/?preview&view=checks`);
     await prepareReference(referencePage);
-    assert.equal(await referencePage.locator(".reference-pdf-card[href^='blob:']").count(), 2);
-    // Both PDFs are present, but this context deliberately has no offline shell.
-    assert.equal(await referencePage.locator(".briefing-sheets .tool-unprepared").count(), 2);
+    assert.equal(await referencePage.locator(".reference-pdf-card[href^='blob:']").count(), references.length);
+    // All PDFs are present, but this context deliberately has no offline shell.
+    assert.equal(await referencePage.locator(".briefing-sheets .tool-unprepared").count(), references.length);
     await referenceContext.addInitScript(() => Object.defineProperty(navigator, "onLine", { get: () => false, configurable: true }));
     await referencePage.reload(); await prepareReference(referencePage, true);
     assert.equal(await referencePage.evaluate(() => window.referenceLoadCalls), 0);
@@ -479,9 +483,9 @@ const mime = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css
     referencePage.once("dialog", dialog => dialog.accept());
     await referencePage.evaluate(() => signOut());
     assert.equal(await referencePage.locator(".briefing-sheets [href]").count(), 0);
-    assert.deepEqual(await referencePage.evaluate(() => Promise.all(briefingSheets.map(sheet => sheet.ready("local-preview")))), [false, false]);
+    assert.deepEqual(await referencePage.evaluate(() => Promise.all(briefingSheets.map(sheet => sheet.ready("local-preview")))), references.map(() => false));
     await referenceContext.close();
-    results.push("sign-out removes both saved briefing sheets and their links");
+    results.push("sign-out removes all saved briefing sheets and their links");
 
     const auditContext = await context({ viewport: { width: 834, height: 1194 } });
     const auditPage = await auditContext.newPage();
@@ -502,7 +506,7 @@ const mime = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css
     await auditPage.evaluate(() => openSettings());
     await auditPage.locator("#checkOfflineButton").click();
     await auditPage.locator("#offlineReadinessList").waitFor();
-    assert.equal(await auditPage.locator("#offlineReadinessList li").count(), 11);
+    assert.equal(await auditPage.locator("#offlineReadinessList li").count(), 12);
     assert.match(await auditPage.locator("#deviceReadinessStatus").innerText(), /not prepared/);
     assert.deepEqual(await auditPage.evaluate(() => window.OpsDeckGpsChecklist.readSaved(deviceStorage, "progress", deviceStorage.owner)), beforePreparation);
     await auditPage.locator("#sourceRevisions summary").click();
@@ -531,9 +535,9 @@ const mime = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css
       // Shell availability is isolated here; the real service-worker path is tested below.
       checkOfflineShell = async () => true;
       await checkOfflineReadiness();
-    }, { fixtures, record: references[1].record });
-    assert.deepEqual(await auditPage.locator("#offlineReadinessList strong").allTextContents(), Array(11).fill("Prepared"));
-    assert.equal(await auditPage.locator(".checks-action-card .tool-prepared").count(), 7);
+    }, { fixtures, record: references.find(({ descriptor }) => descriptor.key === "go-around").record });
+    assert.deepEqual(await auditPage.locator("#offlineReadinessList strong").allTextContents(), Array(12).fill("Prepared"));
+    assert.equal(await auditPage.locator(".checks-action-card .tool-prepared").count(), 8);
     await auditPage.evaluate(() => setActiveTool("checks"));
     for (const [name, viewport] of [["ipad-portrait", { width: 834, height: 1194 }], ["ipad-landscape", { width: 1194, height: 834 }], ["iphone", { width: 390, height: 844 }]]) {
       await auditPage.setViewportSize(viewport);
@@ -541,21 +545,24 @@ const mime = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css
     }
     await auditPage.setViewportSize({ width: 834, height: 1194 });
     await auditPage.evaluate(() => openSettings());
+    assert.match(await auditPage.locator("#sourceRevisionList").innerText(), /DRAFT 09 \(file v9\.1\)/);
     assert.match(await auditPage.locator("#sourceRevisionList").innerText(), /REV 10 \(file v10\.1\)/);
     assert.equal(await auditPage.evaluate(() => new Set(Array.from(document.querySelectorAll(".checks-action-card .tool-prepared"),
       el => getComputedStyle(el).color)).size), 1);
-    await auditPage.evaluate(async () => {
-      OpsDeckChecklistBackup.forget(deviceStorage, deviceStorage.owner, "efato");
-      await checkOfflineReadiness();
-    });
-    assert.equal(await auditPage.locator("#efatoPdfStatus").textContent(), "Not prepared for offline use");
-    assert.equal(await auditPage.locator("#goAroundPdfStatus").textContent(), "Prepared for offline use");
-    assert.match(await auditPage.locator("#deviceReadinessStatus").innerText(), /not prepared/);
-    await auditPage.evaluate(async () => {
-      await briefingSheets[0].prepareOffline();
-      await checkOfflineReadiness();
-    });
-    assert.equal(await auditPage.locator(".briefing-sheets .tool-prepared").count(), 2);
+    for (const { descriptor } of references) {
+      await auditPage.evaluate(async key => {
+        OpsDeckChecklistBackup.forget(deviceStorage, deviceStorage.owner, key);
+        await checkOfflineReadiness();
+      }, descriptor.key);
+      assert.equal(await auditPage.locator(`#${descriptor.id}PdfStatus`).textContent(), "Not prepared for offline use");
+      assert.equal(await auditPage.locator(".briefing-sheets .tool-prepared").count(), references.length - 1);
+      assert.match(await auditPage.locator("#deviceReadinessStatus").innerText(), /not prepared/);
+      await auditPage.evaluate(async key => {
+        await briefingSheets.find(sheet => sheet.descriptor.key === key).prepareOffline();
+        await checkOfflineReadiness();
+      }, descriptor.key);
+      assert.equal(await auditPage.locator(".briefing-sheets .tool-prepared").count(), references.length);
+    }
     results.push("briefing statuses match other Tools and distinguish a missing copy from a verified file");
     assert.match(await auditPage.locator("#deviceReadinessStatus").innerText(), /Prepared · verified .*Z/);
     await auditPage.evaluate(() => {
@@ -645,7 +652,7 @@ const mime = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css
     await offlinePage.waitForFunction(async () => !(await navigator.serviceWorker.getRegistration()).waiting);
     results.push("Settings checks the live release and downloads a verified update; deliberate activation preserves checklist progress");
     await prepareReference(offlinePage);
-    assert.equal(await offlinePage.locator(".briefing-sheets .tool-prepared").count(), 2);
+    assert.equal(await offlinePage.locator(".briefing-sheets .tool-prepared").count(), references.length);
     networkBlocked = true;
     await offlinePage.reload();
     await offlinePage.locator('[data-gps-item="first"]').waitFor();
@@ -656,8 +663,8 @@ const mime = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css
     assert.equal(await offlinePage.locator('[data-gps-item="first"]').isChecked(), true);
     await prepareReference(offlinePage, true);
     assert.equal(await offlinePage.evaluate(() => window.referenceLoadCalls), 0);
-    assert.equal(await offlinePage.locator(".briefing-sheets .tool-prepared").count(), 2);
-    results.push("real offline shell: both saved briefing sheets verify after reopening with the server stopped");
+    assert.equal(await offlinePage.locator(".briefing-sheets .tool-prepared").count(), references.length);
+    results.push("real offline shell: all saved briefing sheets verify after reopening with the server stopped");
     await offlinePage.evaluate(() => {
       const key = OpsDeckGpsChecklist.storageKey("progress", "local-preview");
       const state = JSON.parse(localStorage.getItem(key));

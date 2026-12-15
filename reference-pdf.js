@@ -1,6 +1,14 @@
 (function attachPdfReference(globalScope) {
   "use strict";
 
+  const RTO = Object.freeze({
+    key: "rto",
+    id: "rto",
+    label: "Rejected take-off PDF",
+    revision: "DRAFT 09 (file v9.1) · 15 December 2026",
+    sha256: "5c89c2cc29d6c47914adeeaf8691d9f4fc007f63b8fb8f29ede931c4877ffb63",
+    filename: "A320neo_Rejected_Takeoff_Brief_v9.1.pdf",
+  });
   const EFATO = Object.freeze({
     key: "efato",
     id: "efato",
@@ -123,7 +131,7 @@
     return { descriptor, status, setContext, load, prepareOffline, ready, forget, get available() { return Boolean(objectUrl); } };
   }
 
-  const api = { EFATO, GO_AROUND, mount };
+  const api = { RTO, EFATO, GO_AROUND, mount };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else globalScope.OpsDeckPdfReference = api;
 })(typeof globalThis !== "undefined" ? globalThis : window);

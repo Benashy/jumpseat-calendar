@@ -29,13 +29,19 @@ test("go-around production descriptor pins the exact approved version 8 binary",
   assert.equal(c.api.GO_AROUND.sha256, "5bcb03df7afd780b549c8c793ee1fc5e344e7e9f032d6468dd85ca1b35e7c358");
   assert.equal(c.api.GO_AROUND.filename, "A320neo_Go_Around_Cruise_Brief_v8.pdf");
 });
-test("EFATO pins the approved v10.1 file and both sheets match the release manifest", () => {
-  const { EFATO, GO_AROUND } = harness().api;
+test("RTO pins the exact personal draft file v9.1, not the earlier v9", () => {
+  const { RTO } = harness().api;
+  assert.equal(RTO.sha256, "5c89c2cc29d6c47914adeeaf8691d9f4fc007f63b8fb8f29ede931c4877ffb63");
+  assert.equal(RTO.filename, "A320neo_Rejected_Takeoff_Brief_v9.1.pdf");
+  assert.match(RTO.revision, /DRAFT 09 \(file v9\.1\)/);
+});
+test("EFATO pins the approved v10.1 file and all sheets match the release manifest", () => {
+  const { RTO, EFATO, GO_AROUND } = harness().api;
   assert.equal(EFATO.sha256, "c21d87dd48b8d084e57b3f720203e55431510a48168ea282e53238da4d47dfbb");
   assert.equal(EFATO.filename, "A320neo_Engine_Failure_After_Takeoff_Brief_v10.1.pdf");
   assert.match(EFATO.revision, /REV 10 \(file v10\.1\)/);
   const { checklists } = require("../checklist-release.json");
-  for (const sheet of [EFATO, GO_AROUND]) {
+  for (const sheet of [RTO, EFATO, GO_AROUND]) {
     assert.deepEqual(checklists[sheet.key], { pdfOnly: true, contentSha256: sheet.sha256, pdfSha256: sheet.sha256 });
   }
 });
